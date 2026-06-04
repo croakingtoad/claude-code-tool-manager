@@ -268,12 +268,103 @@ const ROUTES: Record<string, Handler> = {
 
   // ── Rule extras ───────────────────────────────────────────────────────────
   get_active_rules_for_path: (b) => rule.getAllRules(),
-  add_permission_rule: (b) => null,
-  remove_permission_rule: (b) => null,
-  reorder_permission_rules: (b) => null,
-  set_additional_directories: (b) => null,
   get_permission_templates: () => [],
   seed_permission_templates: () => null,
+
+  // ── Permission rules (read/write ~/.claude/settings.json permissions) ─────
+  add_permission_rule: (b) => {
+    const { readFileSync, writeFileSync, existsSync, mkdirSync } = require("node:fs");
+    const { join } = require("node:path");
+    const { homedir } = require("node:os");
+    const settingsPath = b.projectPath
+      ? join(String(b.projectPath), ".claude", "settings.json")
+      : join(homedir(), ".claude", "settings.json");
+    let settings: Record<string, unknown> = {};
+    if (existsSync(settingsPath)) {
+      try { settings = JSON.parse(readFileSync(settingsPath, "utf8")); } catch { /**/ }
+    }
+    const perms = (settings.permissions ?? {}) as Record<string, unknown>;
+    const cat = String(b.category ?? "allow");
+    const arr = ((perms[cat] as string[]) ?? []);
+    const rule = String(b.rule ?? "");
+    if (!arr.includes(rule)) arr.push(rule);
+    perms[cat] = arr;
+    settings.permissions = perms;
+    mkdirSync(settingsPath.replace(/\/[^/]+$/, ""), { recursive: true });
+    writeFileSync(settingsPath, JSON.stringify(settings, null, 2) + "\n");
+    return null;
+  },
+  remove_permission_rule: (b) => {
+    const { readFileSync, writeFileSync, existsSync, mkdirSync } = require("node:fs");
+    const { join } = require("node:path");
+    const { homedir } = require("node:os");
+    const settingsPath = b.projectPath
+      ? join(String(b.projectPath), ".claude", "settings.json")
+      : join(homedir(), ".claude", "settings.json");
+    if (!existsSync(settingsPath)) return null;
+    let settings: Record<string, unknown> = {};
+    try { settings = JSON.parse(readFileSync(settingsPath, "utf8")); } catch { return null; }
+    const perms = (settings.permissions ?? {}) as Record<string, unknown>;
+    const cat = String(b.category ?? "allow");
+    const arr = ((perms[cat] as string[]) ?? []);
+    const idx = typeof b.index === "number" ? b.index : arr.indexOf(String(b.rule ?? ""));
+    if (idx >= 0) arr.splice(idx, 1);
+    perms[cat] = arr;
+    settings.permissions = perms;
+    writeFileSync(settingsPath, JSON.stringify(settings, null, 2) + "\n");
+    return null;
+  },
+  reorder_permission_rules: (b) => {
+    const { readFileSync, writeFileSync, existsSync } = require("node:fs");
+    const { join } = require("node:path");
+    const { homedir } = require("node:os");
+    const settingsPath = b.projectPath
+      ? join(String(b.projectPath), ".claude", "settings.json")
+      : join(homedir(), ".claude", "settings.json");
+    if (!existsSync(settingsPath)) return null;
+    let settings: Record<string, unknown> = {};
+    try { settings = JSON.parse(readFileSync(settingsPath, "utf8")); } catch { return null; }
+    const perms = (settings.permissions ?? {}) as Record<string, unknown>;
+    perms[String(b.category ?? "allow")] = b.rules ?? [];
+    settings.permissions = perms;
+    writeFileSync(settingsPath, JSON.stringify(settings, null, 2) + "\n");
+    return null;
+  },
+  set_additional_directories: (b) => {
+    const { readFileSync, writeFileSync, existsSync, mkdirSync } = require("node:fs");
+    const { join } = require("node:path");
+    const { homedir } = require("node:os");
+    const settingsPath = b.projectPath
+      ? join(String(b.projectPath), ".claude", "settings.json")
+      : join(homedir(), ".claude", "settings.json");
+    let settings: Record<string, unknown> = {};
+    if (existsSync(settingsPath)) {
+      try { settings = JSON.parse(readFileSync(settingsPath, "utf8")); } catch { /**/ }
+    }
+    const perms = (settings.permissions ?? {}) as Record<string, unknown>;
+    perms.additionalDirectories = b.directories ?? [];
+    settings.permissions = perms;
+    mkdirSync(settingsPath.replace(/\/[^/]+$/, ""), { recursive: true });
+    writeFileSync(settingsPath, JSON.stringify(settings, null, 2) + "\n");
+    return null;
+  },
+  set_default_mode: (b) => {
+    const { readFileSync, writeFileSync, existsSync, mkdirSync } = require("node:fs");
+    const { join } = require("node:path");
+    const { homedir } = require("node:os");
+    const settingsPath = b.projectPath
+      ? join(String(b.projectPath), ".claude", "settings.json")
+      : join(homedir(), ".claude", "settings.json");
+    let settings: Record<string, unknown> = {};
+    if (existsSync(settingsPath)) {
+      try { settings = JSON.parse(readFileSync(settingsPath, "utf8")); } catch { /**/ }
+    }
+    if (b.mode) settings.defaultMode = String(b.mode);
+    else delete settings.defaultMode;
+    mkdirSync(settingsPath.replace(/\/[^/]+$/, ""), { recursive: true });
+    writeFileSync(settingsPath, JSON.stringify(settings, null, 2) + "\n");
+    return null;
+  },
 
   // ── Statusline extras ─────────────────────────────────────────────────────
   get_active_statusline: () => (db.query("SELECT * FROM statuslines WHERE is_active=1 LIMIT 1").get() ?? null),
@@ -302,7 +393,6 @@ const ROUTES: Record<string, Handler> = {
   enable_debug_mode: () => null,
   is_debug_mode_enabled: () => false,
   get_spinner_verb_mode: () => "append",
-  set_default_mode: (b) => null,
 
   // ── Repo / Registry ───────────────────────────────────────────────────────
   get_all_repos: () => (db.query("SELECT * FROM repos ORDER BY name ASC").all() as unknown[]),

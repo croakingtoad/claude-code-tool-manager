@@ -95,7 +95,18 @@ function buildSettingsObject(raw: Record<string, unknown>, scope: string) {
     strictKnownMarketplaces: raw.strictKnownMarketplaces ?? null,
     companyAnnouncements: raw.companyAnnouncements ?? null,
     forceLoginMethod: raw.forceLoginMethod ?? null,
-    forceLoginOrgUuid: raw.forceLoginOrgUuid ?? null,
+    forceLoginOrgUUID: raw.forceLoginOrgUUID ?? raw.forceLoginOrgUuid ?? null,
+    // Auto-mode
+    disableAutoMode: raw.disableAutoMode ?? null,
+    autoModeAllow: raw.autoModeAllow ?? null,
+    autoModeSoftDeny: raw.autoModeSoftDeny ?? null,
+    autoModeEnvironment: raw.autoModeEnvironment ?? null,
+    // Model overrides
+    modelOverrides: raw.modelOverrides ?? null,
+    // AWS/OTEL
+    awsAuthRefresh: raw.awsAuthRefresh ?? null,
+    awsCredentialExport: raw.awsCredentialExport ?? null,
+    otelHeadersHelper: raw.otelHeadersHelper ?? null,
   };
 }
 
@@ -139,6 +150,32 @@ function settingsToRaw(settings: Record<string, unknown>): Record<string, unknow
   if (settings.enableAllProjectMcpServers != null) raw.enableAllProjectMcpServers = settings.enableAllProjectMcpServers;
   if (settings.enabledMcpjsonServers != null) raw.enabledMcpjsonServers = settings.enabledMcpjsonServers;
   if (settings.disabledMcpjsonServers != null) raw.disabledMcpjsonServers = settings.disabledMcpjsonServers;
+
+  // Auto-mode settings
+  if (settings.disableAutoMode != null) raw.disableAutoMode = settings.disableAutoMode;
+  if (settings.autoModeAllow != null) raw.autoModeAllow = settings.autoModeAllow;
+  if (settings.autoModeSoftDeny != null) raw.autoModeSoftDeny = settings.autoModeSoftDeny;
+  if (settings.autoModeEnvironment != null) raw.autoModeEnvironment = settings.autoModeEnvironment;
+
+  // Model overrides (Bedrock/Vertex/Foundry)
+  if (settings.modelOverrides != null) raw.modelOverrides = settings.modelOverrides;
+
+  // Security/managed settings
+  if (settings.allowManagedHooksOnly != null) raw.allowManagedHooksOnly = settings.allowManagedHooksOnly;
+  if (settings.allowManagedPermissionRulesOnly != null) raw.allowManagedPermissionRulesOnly = settings.allowManagedPermissionRulesOnly;
+  if (settings.disableBypassPermissionsMode != null) raw.disableBypassPermissionsMode = settings.disableBypassPermissionsMode;
+  if (settings.allowedMcpServers != null) raw.allowedMcpServers = settings.allowedMcpServers;
+  if (settings.deniedMcpServers != null) raw.deniedMcpServers = settings.deniedMcpServers;
+  if (settings.strictKnownMarketplaces != null) raw.strictKnownMarketplaces = settings.strictKnownMarketplaces;
+
+  // AWS / OTEL helpers
+  if (settings.awsAuthRefresh != null) raw.awsAuthRefresh = settings.awsAuthRefresh;
+  if (settings.awsCredentialExport != null) raw.awsCredentialExport = settings.awsCredentialExport;
+  if (settings.otelHeadersHelper != null) raw.otelHeadersHelper = settings.otelHeadersHelper;
+
+  // Login control
+  if (settings.forceLoginMethod != null) raw.forceLoginMethod = settings.forceLoginMethod;
+  if (settings.forceLoginOrgUUID != null) raw.forceLoginOrgUUID = settings.forceLoginOrgUUID;
 
   return raw;
 }
