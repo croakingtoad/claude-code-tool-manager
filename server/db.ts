@@ -412,6 +412,28 @@ db.exec(`
   );
 
   INSERT OR IGNORE INTO keybindings (id, data) VALUES (1, '{"bindings":[]}');
+
+  CREATE TABLE IF NOT EXISTS repo_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    repo_id INTEGER NOT NULL,
+    item_type TEXT NOT NULL DEFAULT 'mcp',
+    name TEXT NOT NULL,
+    description TEXT,
+    source_url TEXT,
+    raw_content TEXT,
+    created_at TEXT DEFAULT (datetime('now')),
+    FOREIGN KEY (repo_id) REFERENCES repos(id) ON DELETE CASCADE
+  );
+
+  CREATE TABLE IF NOT EXISTS gateway_mcps (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    mcp_id INTEGER NOT NULL UNIQUE,
+    is_enabled INTEGER DEFAULT 1,
+    auto_restart INTEGER DEFAULT 1,
+    display_order INTEGER DEFAULT 0,
+    created_at TEXT DEFAULT (datetime('now')),
+    FOREIGN KEY (mcp_id) REFERENCES mcps(id) ON DELETE CASCADE
+  );
 `);
 
 export default db;

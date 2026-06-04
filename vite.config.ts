@@ -27,6 +27,11 @@ export default defineConfig({
 			'/api': 'http://localhost:3020'
 		}
 	},
+	preview: {
+		host: '0.0.0.0',
+		port: 3021,
+		allowedHosts: ['cc-claudesp.tail03afd8.ts.net', 'localhost', '127.0.0.1']
+	},
 	envPrefix: ['VITE_'],
 	build: {
 		target: 'esnext',

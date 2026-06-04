@@ -5,6 +5,9 @@
 import db from "../db.ts";
 import { readClaudeJson, writeClaudeJson } from "./claude_settings.ts";
 import { parseJsonArray, parseJsonMap, now } from "../utils.ts";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { homedir } from "node:os";
 
 // ─── Row → object helpers ────────────────────────────────────────────────────
 
@@ -32,7 +35,34 @@ function rowToMcp(row: Record<string, unknown>) {
 
 // ─── Handlers ────────────────────────────────────────────────────────────────
 
+function seedMcpsFromClaudeJson() {
+  const claudeJsonPath = join(homedir(), ".claude.json");
+  if (!existsSync(claudeJsonPath)) return;
+  try {
+    const data = JSON.parse(readFileSync(claudeJsonPath, "utf8"));
+    const mcps = data.mcpServers ?? {};
+    for (const [name, cfg] of Object.entries(mcps as Record<string, Record<string, unknown>>)) {
+      const existing = db.query("SELECT id FROM mcps WHERE name=?").get(name);
+      if (existing) continue;
+      const type = cfg.type === "sse" || cfg.type === "http" ? cfg.type : "stdio";
+      db.prepare(`
+        INSERT INTO mcps (name, type, command, args, url, env, source, is_enabled_global)
+        VALUES (?, ?, ?, ?, ?, ?, 'claude_json', 1)
+      `).run(
+        name,
+        type,
+        (cfg.command as string) ?? null,
+        cfg.args ? JSON.stringify(cfg.args) : null,
+        (cfg.url as string) ?? null,
+        cfg.env ? JSON.stringify(cfg.env) : null,
+      );
+    }
+  } catch { /* malformed claude.json */ }
+}
+
 export function getAllMcps() {
+  const count = (db.query("SELECT COUNT(*) as c FROM mcps").get() as { c: number }).c;
+  if (count === 0) seedMcpsFromClaudeJson();
   const rows = db.query("SELECT * FROM mcps ORDER BY name ASC").all();
   return rows.map(rowToMcp);
 }

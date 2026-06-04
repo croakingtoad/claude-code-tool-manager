@@ -55,7 +55,26 @@ function syncActiveStatuslineToSettings(statusline: ReturnType<typeof rowToStatu
   writeFileSync(SETTINGS_PATH, JSON.stringify(settings, null, 2) + "\n", "utf-8");
 }
 
+function seedStatuslineFromSettings() {
+  if (!existsSync(SETTINGS_PATH)) return;
+  try {
+    const settings = JSON.parse(readFileSync(SETTINGS_PATH, "utf8"));
+    const sl = settings.statusLine ?? settings.statusline;
+    if (!sl) return;
+    // statusLine is either a command string or { type, command } object
+    const rawCommand = typeof sl === "string" ? sl : (sl.command ?? JSON.stringify(sl));
+    const existing = db.query("SELECT id FROM statuslines WHERE raw_command=?").get(rawCommand);
+    if (existing) return;
+    db.prepare(`
+      INSERT INTO statuslines (name, statusline_type, raw_command, is_active, source)
+      VALUES (?, 'command', ?, 1, 'settings_json')
+    `).run("Active Statusline", rawCommand);
+  } catch { /* malformed settings.json */ }
+}
+
 export function getAllStatuslines() {
+  const count = (db.query("SELECT COUNT(*) as c FROM statuslines").get() as { c: number }).c;
+  if (count === 0) seedStatuslineFromSettings();
   return (db.query("SELECT * FROM statuslines ORDER BY name ASC").all() as Record<string, unknown>[]).map(rowToStatusLine);
 }
 

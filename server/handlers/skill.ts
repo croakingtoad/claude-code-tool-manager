@@ -42,7 +42,46 @@ function writeSkillFile(name: string, content: string): string {
   return filePath;
 }
 
+function seedSkillsFromFilesystem() {
+  const skillsDir = join(homedir(), ".claude", "skills");
+  if (!existsSync(skillsDir)) return;
+  for (const entry of readdirSync(skillsDir, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    const name = entry.name;
+    const existing = db.query("SELECT id FROM skills WHERE name=?").get(name);
+    if (existing) continue;
+    // Skills are either a directory with SKILL.md or a bare .md file
+    const skillFilePath = join(skillsDir, name, "SKILL.md");
+    const bareFilePath = join(skillsDir, name + ".md");
+    let content = "";
+    let sourcePath = skillFilePath;
+    if (existsSync(skillFilePath)) {
+      content = readFileSync(skillFilePath, "utf8");
+    } else if (existsSync(bareFilePath)) {
+      content = readFileSync(bareFilePath, "utf8");
+      sourcePath = bareFilePath;
+    } else continue;
+    db.prepare(`
+      INSERT INTO skills (name, content, source, source_path) VALUES (?, ?, 'filesystem', ?)
+    `).run(name, content, sourcePath);
+  }
+  // Also pick up bare .md files not covered above
+  for (const entry of readdirSync(skillsDir, { withFileTypes: true })) {
+    if (!entry.isFile() || !entry.name.endsWith(".md")) continue;
+    const name = entry.name.replace(/\.md$/, "");
+    const existing = db.query("SELECT id FROM skills WHERE name=?").get(name);
+    if (existing) continue;
+    const filePath = join(skillsDir, entry.name);
+    const content = readFileSync(filePath, "utf8");
+    db.prepare(`
+      INSERT INTO skills (name, content, source, source_path) VALUES (?, ?, 'filesystem', ?)
+    `).run(name, content, filePath);
+  }
+}
+
 export function getAllSkills() {
+  const count = (db.query("SELECT COUNT(*) as c FROM skills").get() as { c: number }).c;
+  if (count === 0) seedSkillsFromFilesystem();
   return (db.query("SELECT * FROM skills ORDER BY name ASC").all() as Record<string, unknown>[]).map(rowToSkill);
 }
 

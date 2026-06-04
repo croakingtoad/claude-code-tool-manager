@@ -4,7 +4,7 @@
 import db from "../db.ts";
 import { parseJsonArray, parseJsonMap, now } from "../utils.ts";
 import { join } from "node:path";
-import { existsSync, readdirSync, statSync } from "node:fs";
+import { existsSync, readdirSync, statSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 
 function rowToProject(row: Record<string, unknown>) {
@@ -62,7 +62,29 @@ function hydrateProjectMcps(projectId: number) {
   }));
 }
 
+function seedProjectsFromClaudeJson() {
+  const claudeJsonPath = join(homedir(), ".claude.json");
+  if (!existsSync(claudeJsonPath)) return;
+  try {
+    const data = JSON.parse(readFileSync(claudeJsonPath, "utf8"));
+    const projects = data.projects ?? {};
+    for (const [projectPath] of Object.entries(projects)) {
+      if (!projectPath || projectPath === "~") continue;
+      const existing = db.query("SELECT id FROM projects WHERE path=?").get(projectPath);
+      if (!existing && existsSync(projectPath)) {
+        const name = projectPath.split("/").filter(Boolean).pop() ?? projectPath;
+        addProject({ name, path: projectPath });
+      }
+    }
+  } catch {
+    // malformed claude.json — skip seeding
+  }
+}
+
 export function getAllProjects() {
+  const count = (db.query("SELECT COUNT(*) as c FROM projects").get() as { c: number }).c;
+  if (count === 0) seedProjectsFromClaudeJson();
+
   const rows = db.query("SELECT * FROM projects ORDER BY name ASC").all() as Record<string, unknown>[];
   return rows.map((row) => {
     const p = rowToProject(row);

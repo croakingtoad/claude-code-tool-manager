@@ -45,7 +45,25 @@ function writeAgentFile(name: string, content: string): string {
   return filePath;
 }
 
+function seedSubagentsFromFilesystem() {
+  const agentsDir = join(homedir(), ".claude", "agents");
+  if (!existsSync(agentsDir)) return;
+  for (const entry of readdirSync(agentsDir, { withFileTypes: true })) {
+    if (!entry.isFile() || !entry.name.endsWith(".md")) continue;
+    const name = entry.name.replace(/\.md$/, "");
+    const existing = db.query("SELECT id FROM subagents WHERE name=?").get(name);
+    if (existing) continue;
+    const filePath = join(agentsDir, entry.name);
+    const content = readFileSync(filePath, "utf8");
+    db.prepare(`
+      INSERT INTO subagents (name, content, source, source_path) VALUES (?, ?, 'filesystem', ?)
+    `).run(name, content, filePath);
+  }
+}
+
 export function getAllSubagents() {
+  const count = (db.query("SELECT COUNT(*) as c FROM subagents").get() as { c: number }).c;
+  if (count === 0) seedSubagentsFromFilesystem();
   return (db.query("SELECT * FROM subagents ORDER BY name ASC").all() as Record<string, unknown>[]).map(rowToSubAgent);
 }
 

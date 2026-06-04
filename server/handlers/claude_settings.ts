@@ -171,8 +171,10 @@ export function saveClaudeSettings(args: {
   settings: Record<string, unknown>;
 }) {
   const path = resolveSettingsPath(args.scope, args.projectPath);
+  const existing = readSettingsFile(path);
   const raw = settingsToRaw(args.settings);
-  writeSettingsFile(path, raw);
+  // Merge new values on top of existing — preserves hooks, permissions, env, statusLine, etc.
+  writeSettingsFile(path, { ...existing, ...raw });
   return buildSettingsObject(readSettingsFile(path), args.scope);
 }
 

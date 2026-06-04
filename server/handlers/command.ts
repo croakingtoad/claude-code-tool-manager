@@ -35,7 +35,25 @@ function writeCommandFile(name: string, content: string): string {
   return filePath;
 }
 
+function seedCommandsFromFilesystem() {
+  const commandsDir = join(homedir(), ".claude", "commands");
+  if (!existsSync(commandsDir)) return;
+  for (const entry of readdirSync(commandsDir, { withFileTypes: true })) {
+    if (!entry.isFile() || !entry.name.endsWith(".md")) continue;
+    const name = entry.name.replace(/\.md$/, "");
+    const existing = db.query("SELECT id FROM commands WHERE name=?").get(name);
+    if (existing) continue;
+    const filePath = join(commandsDir, entry.name);
+    const content = readFileSync(filePath, "utf8");
+    db.prepare(`
+      INSERT INTO commands (name, content, source, source_path) VALUES (?, ?, 'filesystem', ?)
+    `).run(name, content, filePath);
+  }
+}
+
 export function getAllCommands() {
+  const count = (db.query("SELECT COUNT(*) as c FROM commands").get() as { c: number }).c;
+  if (count === 0) seedCommandsFromFilesystem();
   return (db.query("SELECT * FROM commands ORDER BY name ASC").all() as Record<string, unknown>[]).map(rowToCommand);
 }
 

@@ -13,6 +13,7 @@
  */
 import { serve } from "bun";
 import { jsonResponse, errorResponse, notImplemented, CORS_HEADERS } from "./utils.ts";
+import db from "./db.ts";
 
 // ─── Import handlers ──────────────────────────────────────────────────────────
 import * as mcp from "./handlers/mcp.ts";
@@ -29,6 +30,7 @@ import * as statusline from "./handlers/statusline.ts";
 import * as sound from "./handlers/sound.ts";
 import * as keybinding from "./handlers/keybinding.ts";
 import * as misc from "./handlers/misc.ts";
+import * as cloudSync from "./handlers/cloud_sync.ts";
 
 const PORT = parseInt(process.env.API_PORT ?? "3020", 10);
 
@@ -43,13 +45,6 @@ const STUBBED_PREFIXES = [
   "exec_in_container", "get_container_env", "inspect_container",
   "get_all_docker_hosts", "create_docker_host", "update_docker_host",
   "delete_docker_host", "test_docker_host",
-  // cloud_sync
-  "get_gh_cli_token", "has_gh_cli", "connect_cloud_sync", "get_sync_auth_status",
-  "disconnect_cloud_sync", "push_to_cloud", "pull_from_cloud", "get_sync_status",
-  "list_cloud_items", "delete_cloud_item", "get_cloud_diff", "apply_cloud_patch",
-  "get_gist_url", "sync_gist",
-  // web-only stubs
-  "browse_for_project", "preview_sound",
 ];
 
 // ─── Route map ────────────────────────────────────────────────────────────────
@@ -239,7 +234,242 @@ const ROUTES: Record<string, Handler> = {
   update_app_settings: (b) => misc.updateAppSettings(b as Parameters<typeof misc.updateAppSettings>[0]),
   set_github_token: (b) => { misc.setGithubToken({ token: str(b.token) ?? "" }); return null; },
   scan_claude_directory: () => misc.scanClaudeDirectory(),
-  get_managed_settings: () => ({ managedBy: null, settings: null }), // stub — no managed settings in web mode
+  get_managed_settings: () => ({ managedBy: null, settings: null }),
+
+  // ── Toggle global assignments (flip current state) ────────────────────────
+  toggle_global_mcp:       (b) => { const id = num(b.mcpId ?? b.id); const row = db.query("SELECT is_enabled_global FROM mcps WHERE id=?").get(id) as {is_enabled_global:number}|null; if(row) db.prepare("UPDATE mcps SET is_enabled_global=? WHERE id=?").run(row.is_enabled_global?0:1,id); return null; },
+  toggle_global_skill:     (b) => { const id = num(b.skillId ?? b.id); const row = db.query("SELECT is_global FROM skills WHERE id=?").get(id) as {is_global:number}|null; if(row) db.prepare("UPDATE skills SET is_global=? WHERE id=?").run(row.is_global?0:1,id); return null; },
+  toggle_global_command:   (b) => { const id = num(b.commandId ?? b.id); const row = db.query("SELECT is_global FROM commands WHERE id=?").get(id) as {is_global:number}|null; if(row) db.prepare("UPDATE commands SET is_global=? WHERE id=?").run(row.is_global?0:1,id); return null; },
+  toggle_global_subagent:  (b) => { const id = num(b.subagentId ?? b.id); const row = db.query("SELECT is_global FROM subagents WHERE id=?").get(id) as {is_global:number}|null; if(row) db.prepare("UPDATE subagents SET is_global=? WHERE id=?").run(row.is_global?0:1,id); return null; },
+  toggle_global_hook:      (b) => { const id = num(b.hookId ?? b.id); const row = db.query("SELECT is_enabled_global FROM hooks WHERE id=?").get(id) as {is_enabled_global:number}|null; if(row) db.prepare("UPDATE hooks SET is_enabled_global=? WHERE id=?").run(row.is_enabled_global?0:1,id); return null; },
+  toggle_global_rule:      (b) => { const id = num(b.ruleId ?? b.id); const row = db.query("SELECT is_global FROM rules WHERE id=?").get(id) as {is_global:number}|null; if(row) db.prepare("UPDATE rules SET is_global=? WHERE id=?").run(row.is_global?0:1,id); return null; },
+
+  // ── Toggle project assignments ─────────────────────────────────────────────
+  toggle_project_mcp:      (b) => { const pid=num(b.projectId??b.project_id), mid=num(b.mcpId??b.mcp_id); const row=db.query("SELECT is_enabled FROM project_mcps WHERE project_id=? AND mcp_id=?").get(pid,mid) as {is_enabled:number}|null; if(row) db.prepare("UPDATE project_mcps SET is_enabled=? WHERE project_id=? AND mcp_id=?").run(row.is_enabled?0:1,pid,mid); return null; },
+  toggle_project_skill:    (b) => { const pid=num(b.projectId??b.project_id), sid=num(b.skillId??b.skill_id); const row=db.query("SELECT is_enabled FROM project_skills WHERE project_id=? AND skill_id=?").get(pid,sid) as {is_enabled:number}|null; if(row) db.prepare("UPDATE project_skills SET is_enabled=? WHERE project_id=? AND skill_id=?").run(row.is_enabled?0:1,pid,sid); return null; },
+  toggle_project_command:  (b) => { const pid=num(b.projectId??b.project_id), cid=num(b.commandId??b.command_id); const row=db.query("SELECT is_enabled FROM project_commands WHERE project_id=? AND command_id=?").get(pid,cid) as {is_enabled:number}|null; if(row) db.prepare("UPDATE project_commands SET is_enabled=? WHERE project_id=? AND command_id=?").run(row.is_enabled?0:1,pid,cid); return null; },
+  toggle_project_subagent: (b) => { const pid=num(b.projectId??b.project_id), sid=num(b.subagentId??b.subagent_id); const row=db.query("SELECT is_enabled FROM project_subagents WHERE project_id=? AND subagent_id=?").get(pid,sid) as {is_enabled:number}|null; if(row) db.prepare("UPDATE project_subagents SET is_enabled=? WHERE project_id=? AND subagent_id=?").run(row.is_enabled?0:1,pid,sid); return null; },
+  toggle_project_hook:     (b) => { const pid=num(b.projectId??b.project_id), hid=num(b.hookId??b.hook_id); const row=db.query("SELECT is_enabled FROM project_hooks WHERE project_id=? AND hook_id=?").get(pid,hid) as {is_enabled:number}|null; if(row) db.prepare("UPDATE project_hooks SET is_enabled=? WHERE project_id=? AND hook_id=?").run(row.is_enabled?0:1,pid,hid); return null; },
+  toggle_project_rule:     (b) => { const pid=num(b.projectId??b.project_id), rid=num(b.ruleId??b.rule_id); const row=db.query("SELECT is_enabled FROM project_rules WHERE project_id=? AND rule_id=?").get(pid,rid) as {is_enabled:number}|null; if(row) db.prepare("UPDATE project_rules SET is_enabled=? WHERE project_id=? AND rule_id=?").run(row.is_enabled?0:1,pid,rid); return null; },
+
+  // ── Profile extras ────────────────────────────────────────────────────────
+  deactivate_profile: () => null,
+  get_active_profile: () => (db.query("SELECT * FROM profiles WHERE is_active=1 LIMIT 1").get() ?? null),
+
+  // ── MCP extras ────────────────────────────────────────────────────────────
+  duplicate_mcp: (b) => mcp.createMcp({ ...mcp.getMcp({ id: num(b.id) }), name: `${(mcp.getMcp({ id: num(b.id) }) as {name:string}).name} (copy)` } as Parameters<typeof mcp.createMcp>[0]),
+  remove_global_mcp_from_claude_json: (b) => { claudeSettings.removeMcpFromClaudeJson({ projectPath: "", mcpName: str(b.mcpName ?? b.mcp_name) ?? "" }); return null; },
+
+  // ── Hook extras ───────────────────────────────────────────────────────────
+  duplicate_hook: (b) => { const h = (db.query("SELECT * FROM hooks WHERE id=?").get(num(b.id)) as Record<string,unknown>|null); if(!h) throw new Error("Hook not found"); const r=db.prepare("INSERT INTO hooks (name,description,event_type,hook_type,command,matcher,source) VALUES (?,?,?,?,?,?,'manual')").run(`${h.name} (copy)`,h.description,h.event_type,h.hook_type,h.command,h.matcher); return db.query("SELECT * FROM hooks WHERE id=?").get(r.lastInsertRowid); },
+  export_hooks_to_json: () => (db.query("SELECT * FROM hooks WHERE is_template=0").all()),
+  create_sound_notification_hooks: () => null,
+  seed_hook_templates: () => null,
+
+  // ── Rule extras ───────────────────────────────────────────────────────────
+  get_active_rules_for_path: (b) => rule.getAllRules(),
+  add_permission_rule: (b) => null,
+  remove_permission_rule: (b) => null,
+  reorder_permission_rules: (b) => null,
+  set_additional_directories: (b) => null,
+  get_permission_templates: () => [],
+  seed_permission_templates: () => null,
+
+  // ── Statusline extras ─────────────────────────────────────────────────────
+  get_active_statusline: () => (db.query("SELECT * FROM statuslines WHERE is_active=1 LIMIT 1").get() ?? null),
+  fetch_statusline_gallery: () => statusline.getStatuslineGallery(),
+  get_statusline_gallery_cache: () => [],
+  generate_statusline_preview: (b) => ({ preview: str(b.rawCommand ?? b.command) ?? "" }),
+  install_premade_statusline: (b) => null,
+
+  // ── Cloud Sync (GitHub Gist via gh CLI) ───────────────────────────────────
+  get_sync_auth_status:  () => cloudSync.getSyncAuthStatus(),
+  connect_cloud_sync:    () => cloudSync.connectCloudSync(),
+  disconnect_cloud_sync: () => cloudSync.disconnectCloudSync(),
+  get_sync_config:       () => cloudSync.getSyncConfig(),
+  save_sync_config:      (b) => cloudSync.saveSyncConfig({ config: b.config as Parameters<typeof cloudSync.saveSyncConfig>[0]["config"] }),
+  get_sync_status:       () => cloudSync.getSyncStatus(),
+  get_project_mappings:  (b) => cloudSync.getProjectMappings(),
+  save_project_mappings: (b) => cloudSync.saveProjectMappings({ mappings: (b.mappings ?? []) as unknown[] }),
+  push_sync:             () => cloudSync.pushSync(),
+  pull_sync:             () => cloudSync.pullSync(),
+  sync_project_config:   (b) => null,
+  sync_global_config:    () => null,
+  sync_spinner_verbs:    () => null,
+
+  // ── Debug extras ──────────────────────────────────────────────────────────
+  disable_debug_mode: () => null,
+  enable_debug_mode: () => null,
+  is_debug_mode_enabled: () => false,
+  get_spinner_verb_mode: () => "append",
+  set_default_mode: (b) => null,
+
+  // ── Repo / Registry ───────────────────────────────────────────────────────
+  get_all_repos: () => (db.query("SELECT * FROM repos ORDER BY name ASC").all() as unknown[]),
+  add_repo: (b) => { const r=db.prepare("INSERT OR IGNORE INTO repos (name,github_url,repo_type,content_type) VALUES (?,?,?,?)").run(str(b.name)??str(b.githubUrl)??'',str(b.githubUrl??b.github_url)??'',str(b.repoType??b.repo_type)??'readme_based',str(b.contentType??b.content_type)??'mcp'); return db.query("SELECT * FROM repos WHERE id=?").get(r.lastInsertRowid); },
+  remove_repo: (b) => { db.prepare("DELETE FROM repos WHERE id=?").run(num(b.id)); return null; },
+  toggle_repo: (b) => { db.prepare("UPDATE repos SET is_enabled=NOT is_enabled WHERE id=?").run(num(b.id)); return null; },
+  seed_default_repos: () => null,
+  reset_repos_to_defaults: () => null,
+  get_all_repo_items: () => (db.query("SELECT * FROM repo_items ORDER BY name ASC").all() as unknown[]),
+  get_repo_items: (b) => (db.query("SELECT * FROM repo_items WHERE repo_id=? ORDER BY name ASC").all(num(b.repoId??b.repo_id)) as unknown[]),
+  import_repo_item: (b) => null,
+  list_mcp_registry: (b) => ({ entries: db.query("SELECT * FROM mcps ORDER BY name ASC LIMIT 100").all().map((r:unknown)=>{ const m=r as Record<string,unknown>; return { registryId: `local-${m.id}`, name: m.name, description: m.description??null, mcpType: m.type??'stdio', command: m.command??null, args: m.args?JSON.parse(m.args as string):[], url: m.url??null, env: m.env?JSON.parse(m.env as string):{}, registryType: 'local' }; }), nextCursor: null }),
+  search_mcp_registry: (b) => { const q=(str(b.query)??'').toLowerCase(); return db.query("SELECT * FROM mcps WHERE LOWER(name) LIKE ? OR LOWER(description) LIKE ? LIMIT 50").all(`%${q}%`,`%${q}%`).map((r:unknown)=>{ const m=r as Record<string,unknown>; return { registryId: `local-${m.id}`, name: m.name, description: m.description??null, mcpType: m.type??'stdio', command: m.command??null, args: m.args?JSON.parse(m.args as string):[], url: m.url??null, registryType: 'local' }; }); },
+  import_mcp_from_registry: (b) => { const e=b.entry as Record<string,unknown>; return mcp.createMcp({ name: String(e.name), type: String(e.mcpType??'stdio'), command: e.command?String(e.command):undefined, args: (e.args??[]) as string[], url: e.url?String(e.url):undefined, description: e.description?String(e.description):undefined, source: 'registry' } as Parameters<typeof mcp.createMcp>[0]); },
+
+  // ── Gateway MCP membership (persisted in gateway_mcps table) ─────────────
+  get_gateway_mcps: () => {
+    const rows = db.query(`
+      SELECT gm.id, gm.mcp_id, gm.is_enabled, gm.auto_restart, gm.display_order, gm.created_at,
+             m.id as m_id, m.name, m.description, m.type, m.command, m.args, m.url,
+             m.headers, m.env, m.icon, m.tags, m.source, m.is_enabled_global, m.is_favorite,
+             m.created_at as m_created_at, m.updated_at as m_updated_at
+      FROM gateway_mcps gm JOIN mcps m ON gm.mcp_id = m.id
+      ORDER BY gm.display_order ASC
+    `).all() as Record<string, unknown>[];
+    return rows.map(r => ({
+      id: r.id, mcpId: r.mcp_id, isEnabled: Boolean(r.is_enabled),
+      autoRestart: Boolean(r.auto_restart), displayOrder: r.display_order, createdAt: r.created_at,
+      mcp: { id: r.m_id, name: r.name, description: r.description ?? null, type: r.type,
+             command: r.command ?? null, args: r.args ? JSON.parse(r.args as string) : [],
+             url: r.url ?? null, isEnabledGlobal: Boolean(r.is_enabled_global),
+             isFavorite: Boolean(r.is_favorite), createdAt: r.m_created_at, updatedAt: r.m_updated_at }
+    }));
+  },
+  add_mcp_to_gateway: (b) => {
+    const mcpId = num(b.mcpId ?? b.mcp_id);
+    db.prepare("INSERT OR IGNORE INTO gateway_mcps (mcp_id) VALUES (?)").run(mcpId);
+    return null;
+  },
+  remove_mcp_from_gateway: (b) => {
+    db.prepare("DELETE FROM gateway_mcps WHERE mcp_id=?").run(num(b.mcpId ?? b.mcp_id));
+    return null;
+  },
+
+  // ── Container stubs (no Docker in web mode) ───────────────────────────────
+  assign_container_to_project: () => { throw Object.assign(new Error("Not available in web mode"), { status: 501 }); },
+  remove_container_from_project: () => { throw Object.assign(new Error("Not available in web mode"), { status: 501 }); },
+  set_default_project_container: () => { throw Object.assign(new Error("Not available in web mode"), { status: 501 }); },
+  get_container_status: () => { throw Object.assign(new Error("Not available in web mode"), { status: 501 }); },
+  start_container_cmd: () => { throw Object.assign(new Error("Not available in web mode"), { status: 501 }); },
+  stop_container_cmd: () => { throw Object.assign(new Error("Not available in web mode"), { status: 501 }); },
+  restart_container_cmd: () => { throw Object.assign(new Error("Not available in web mode"), { status: 501 }); },
+  remove_container_cmd: () => { throw Object.assign(new Error("Not available in web mode"), { status: 501 }); },
+  toggle_container_favorite: () => { throw Object.assign(new Error("Not available in web mode"), { status: 501 }); },
+  preview_sound: () => { throw Object.assign(new Error("Not available in web mode"), { status: 501 }); },
+  set_container_claude_settings: () => { throw Object.assign(new Error("Not available in web mode"), { status: 501 }); },
+  send_shell_input: () => { throw Object.assign(new Error("Not available in web mode"), { status: 501 }); },
+  resize_shell: () => { throw Object.assign(new Error("Not available in web mode"), { status: 501 }); },
+
+  // ── Agent memory ──────────────────────────────────────────────────────────
+  delete_agent_memory: () => null,
+
+  // ── GitHub token ──────────────────────────────────────────────────────────
+  has_github_token: () => {
+    const row = db.query("SELECT github_token FROM app_settings WHERE id=1").get() as { github_token: string | null } | null;
+    return !!(row?.github_token);
+  },
+  clear_github_token: () => { db.prepare("UPDATE app_settings SET github_token=NULL WHERE id=1").run(); return null; },
+
+  // ── Editor paths (return real paths for installed editors, null for others) ─
+  get_claude_paths: () => {
+    const { join } = require("node:path");
+    const { homedir } = require("node:os");
+    const h = homedir();
+    return { settingsPath: join(h, ".claude", "settings.json"), claudeJsonPath: join(h, ".claude.json"), skillsDir: join(h, ".claude", "skills"), commandsDir: join(h, ".claude", "commands") };
+  },
+  get_opencode_paths_cmd: () => null,
+  get_codex_paths_cmd: () => {
+    const { join } = require("node:path");
+    const { homedir } = require("node:os");
+    const { existsSync } = require("node:fs");
+    const p = join(homedir(), ".codex");
+    return existsSync(p) ? { configDir: p, configPath: join(p, "config.toml") } : null;
+  },
+  get_copilot_paths_cmd: () => null,
+  get_cursor_paths_cmd: () => null,
+  get_gemini_paths_cmd: () => null,
+
+  // ── Available editors ─────────────────────────────────────────────────────
+  get_available_editors: () => {
+    const { existsSync } = require("node:fs");
+    const { join } = require("node:path");
+    const { homedir } = require("node:os");
+    const editors = [
+      { id: "claude_code", name: "Claude Code", installed: true, configPath: join(homedir(), ".claude.json") },
+      { id: "codex", name: "Codex CLI", installed: existsSync(join(homedir(), ".codex")), configPath: join(homedir(), ".codex", "config.toml") },
+      { id: "opencode", name: "OpenCode", installed: false, configPath: null },
+      { id: "cursor", name: "Cursor", installed: false, configPath: null },
+      { id: "gemini", name: "Gemini CLI", installed: false, configPath: null },
+      { id: "copilot", name: "GitHub Copilot CLI", installed: false, configPath: null },
+    ];
+    return editors;
+  },
+  toggle_editor: (b) => {
+    const row = db.query("SELECT enabled_editors FROM app_settings WHERE id=1").get() as { enabled_editors: string } | null;
+    const enabled: string[] = JSON.parse(row?.enabled_editors ?? '["claude_code"]');
+    const editorId = String(b.editorId ?? b.editor_id ?? "");
+    const isEnabled = Boolean(b.enabled);
+    const updated = isEnabled ? [...new Set([...enabled, editorId])] : enabled.filter(e => e !== editorId);
+    db.prepare("UPDATE app_settings SET enabled_editors=? WHERE id=1").run(JSON.stringify(updated));
+    return null;
+  },
+
+  // ── File/backup ops (server-side no-ops for web mode) ─────────────────────
+  open_config_file: (b) => null,
+  backup_configs: () => ({ backedUpAt: new Date().toISOString(), files: [] }),
+  get_backup_history: () => [],
+
+  // ── Project extras ────────────────────────────────────────────────────────
+  update_project_editor_type: (b) => {
+    db.prepare("UPDATE projects SET editor_type=?, updated_at=datetime('now') WHERE id=?")
+      .run(String(b.editorType ?? b.editor_type ?? "claude_code"), num(b.projectId ?? b.project_id ?? b.id));
+    return null;
+  },
+  open_folder: (b) => null, // no-op: can't open OS folders from browser
+
+  // ── MCP session management ────────────────────────────────────────────────
+  end_mcp_session: (b) => null,
+  start_mcp_session: (b) => ({ sessionId: `session-${Date.now()}`, status: "started" }),
+  get_mcp_session_status: (b) => ({ status: "idle" }),
+
+  // ── CCTM self-MCP (add/remove the tool manager's own MCP from library) ────
+  add_self_mcp_to_library: () => {
+    const existing = db.query("SELECT id FROM mcps WHERE name='cctm'").get();
+    if (!existing) {
+      db.prepare("INSERT INTO mcps (name, description, type, url, source, is_enabled_global) VALUES (?,?,?,?,?,1)")
+        .run("cctm", "Claude Code Tool Manager MCP Server", "http", `http://localhost:3020/mcp`, "self");
+    }
+    return null;
+  },
+  remove_self_mcp_from_library: () => {
+    db.prepare("DELETE FROM mcps WHERE name='cctm' AND source='self'").run();
+    return null;
+  },
+  get_self_mcp_status: () => {
+    const row = db.query("SELECT id FROM mcps WHERE name='cctm' AND source='self'").get();
+    return { inLibrary: !!row, running: true };
+  },
+  is_self_mcp_in_library: () => !!db.query("SELECT id FROM mcps WHERE name='cctm' AND source='self'").get(),
+
+  // ── MCP server config (CCTM's own built-in MCP server) ───────────────────
+  get_mcp_server_config: () => ({ port: 3020, authEnabled: false }),
+  update_mcp_server_config: (b) => null,
+  get_mcp_server_status: () => ({ running: true, port: 3020 }),
+  start_mcp_server: () => ({ running: true, port: 3020 }),
+  stop_mcp_server: () => ({ running: false }),
+  get_mcp_server_connection_config: () => ({
+    type: "http", url: `http://localhost:3020/mcp`, name: "cctm"
+  }),
+
+  // ── Gateway config ────────────────────────────────────────────────────────
+  get_gateway_status: () => ({ running: false }),
+  get_gateway_config: () => ({ port: 3021, enabled: false }),
+  update_gateway_config: (b) => null,
+  start_gateway: () => ({ running: false }),
+  stop_gateway: () => ({ running: false }),
+  get_gateway_connection_config: () => null,
 };
 
 // ─── Type coercion helpers ────────────────────────────────────────────────────

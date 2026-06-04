@@ -73,7 +73,34 @@ function syncGlobalHooks() {
   writeFileSync(SETTINGS_PATH, JSON.stringify(settings, null, 2) + "\n", "utf-8");
 }
 
+function seedHooksFromSettings() {
+  const settingsPath = join(homedir(), ".claude", "settings.json");
+  if (!existsSync(settingsPath)) return;
+  try {
+    const settings = JSON.parse(readFileSync(settingsPath, "utf8"));
+    const hooks = settings.hooks ?? {};
+    let seq = 0;
+    for (const [eventName, entries] of Object.entries(hooks as Record<string, unknown[]>)) {
+      if (!Array.isArray(entries)) continue;
+      for (let i = 0; i < entries.length; i++) {
+        const entry = entries[i] as { matcher?: string; hooks?: Array<{ type: string; command: string; timeout?: number }> };
+        const hookList = entry.hooks ?? [];
+        for (const h of hookList) {
+          seq++;
+          const name = `${eventName} #${seq}`;
+          db.prepare(`
+            INSERT OR IGNORE INTO hooks (name, event_type, hook_type, command, matcher, timeout, source)
+            VALUES (?, ?, 'command', ?, ?, ?, 'settings_json')
+          `).run(name, eventName, h.command ?? "", entry.matcher ?? null, h.timeout ?? null);
+        }
+      }
+    }
+  } catch (e) { console.error("seedHooksFromSettings error:", e); }
+}
+
 export function getAllHooks() {
+  const count = (db.query("SELECT COUNT(*) as c FROM hooks WHERE is_template=0").get() as { c: number }).c;
+  if (count === 0) seedHooksFromSettings();
   return (db.query("SELECT * FROM hooks WHERE is_template=0 ORDER BY name ASC").all() as Record<string, unknown>[]).map(rowToHook);
 }
 
