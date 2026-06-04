@@ -216,25 +216,13 @@ export function getSessionDetail(args: { projectFolder: string; sessionId: strin
 }
 
 export function getSessionFacets() {
-  const modelsUsed = new Set<string>();
-  const projects: string[] = [];
-
-  if (existsSync(SESSIONS_PATH)) {
-    for (const folder of readdirSync(SESSIONS_PATH, { withFileTypes: true })) {
-      if (!folder.isDirectory()) continue;
-      projects.push(folder.name);
-      const folderDir = join(SESSIONS_PATH, folder.name);
-      const files = readdirSync(folderDir).filter((f) => f.endsWith(".jsonl"));
-      for (const sf of files.slice(0, 5)) {
-        for (const line of readJsonlLines(join(folderDir, sf))) {
-          const model = (line as { message?: { model?: string } }).message?.model;
-          if (model) modelsUsed.add(model);
-        }
-      }
-    }
-  }
-
-  return { models: [...modelsUsed], projects };
+  // Facets are AI-generated session analysis — return the correct shape with empty facets
+  // since we don't run the AI analysis pipeline here
+  return {
+    dirPath: SESSIONS_PATH,
+    exists: existsSync(SESSIONS_PATH),
+    facets: [] as unknown[],
+  };
 }
 
 // ─── Logging ──────────────────────────────────────────────────────────────────
@@ -278,34 +266,47 @@ export async function getGithubRateLimit(args: { token?: string | null }) {
 // ─── Insights ─────────────────────────────────────────────────────────────────
 
 export function getInsightsReport() {
-  const stats = getUsageStats();
-  if (!stats.exists || !stats.stats) {
-    return { available: false, message: "No stats-cache.json found", stats: null };
-  }
-  return { available: true, stats: stats.stats };
+  // InsightsReportInfo: { filePath, exists, htmlContent }
+  // The original Tauri app generated an HTML report from session analysis.
+  // We return the correct shape; htmlContent is null since we don't run that pipeline.
+  return {
+    filePath: join(CLAUDE_DIR, "insights-report.html"),
+    exists: existsSync(join(CLAUDE_DIR, "insights-report.html")),
+    htmlContent: null as string | null,
+  };
 }
 
 // ─── Permissions ──────────────────────────────────────────────────────────────
 
-export function getAllPermissions(args: { projectPath?: string | null }) {
-  const settingsPath = args.projectPath
-    ? join(args.projectPath, ".claude", "settings.json")
-    : join(CLAUDE_DIR, "settings.json");
-
-  if (!existsSync(settingsPath)) {
-    return { scope: args.projectPath ? "project" : "user", allow: [], deny: [] };
-  }
-
+function readScopedPermissions(settingsPath: string, scope: string) {
+  const empty = { scope, allow: [] as string[], deny: [] as string[], ask: [] as string[], defaultMode: null, additionalDirectories: [] as string[] };
+  if (!existsSync(settingsPath)) return empty;
   try {
-    const settings = JSON.parse(readFileSync(settingsPath, "utf-8")) as { permissions?: { allow?: string[]; deny?: string[] } };
+    const s = JSON.parse(readFileSync(settingsPath, "utf-8")) as Record<string, unknown>;
+    const perms = (s.permissions ?? {}) as Record<string, unknown>;
     return {
-      scope: args.projectPath ? "project" : "user",
-      allow: settings.permissions?.allow ?? [],
-      deny: settings.permissions?.deny ?? [],
+      scope,
+      allow: (perms.allow as string[]) ?? [],
+      deny: (perms.deny as string[]) ?? [],
+      ask: (perms.ask as string[]) ?? [],
+      defaultMode: (s.defaultMode as string) ?? null,
+      additionalDirectories: (perms.additionalDirectories as string[]) ?? [],
     };
   } catch {
-    return { scope: args.projectPath ? "project" : "user", allow: [], deny: [] };
+    return empty;
   }
+}
+
+export function getAllPermissions(args: { projectPath?: string | null }) {
+  const userPerms = readScopedPermissions(join(CLAUDE_DIR, "settings.json"), "user");
+
+  if (!args.projectPath) {
+    return { user: userPerms, project: null, local: null };
+  }
+
+  const projectPerms = readScopedPermissions(join(args.projectPath, ".claude", "settings.json"), "project");
+  const localPerms = readScopedPermissions(join(args.projectPath, ".claude", "settings.local.json"), "local");
+  return { user: userPerms, project: projectPerms, local: localPerms };
 }
 
 export function setPermissionRules(args: { projectPath?: string | null; allow: string[]; deny: string[] }) {
@@ -317,8 +318,8 @@ export function setPermissionRules(args: { projectPath?: string | null; allow: s
   if (existsSync(settingsPath)) {
     try { settings = JSON.parse(readFileSync(settingsPath, "utf-8")); } catch { /* ignore */ }
   }
-
-  settings.permissions = { allow: args.allow, deny: args.deny };
+  const existing = (settings.permissions ?? {}) as Record<string, unknown>;
+  settings.permissions = { ...existing, allow: args.allow, deny: args.deny };
   const dir = settingsPath.replace(/\/[^/]+$/, "");
   mkdirSync(dir, { recursive: true });
   writeFileSync(settingsPath, JSON.stringify(settings, null, 2) + "\n", "utf-8");
