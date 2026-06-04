@@ -1,0 +1,239 @@
+/**
+ * Statuslines — stored in SQLite; active statusline synced to settings.
+ */
+import db from "../db.ts";
+import { parseJsonArray, now } from "../utils.ts";
+import { join } from "node:path";
+import { homedir } from "node:os";
+import { existsSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
+
+const CLAUDE_DIR = join(homedir(), ".claude");
+const SETTINGS_PATH = join(CLAUDE_DIR, "settings.json");
+
+function rowToStatusLine(row: Record<string, unknown>) {
+  return {
+    id: row.id,
+    name: row.name,
+    description: row.description ?? null,
+    statuslineType: row.statusline_type,
+    packageName: row.package_name ?? null,
+    installCommand: row.install_command ?? null,
+    runCommand: row.run_command ?? null,
+    rawCommand: row.raw_command ?? null,
+    padding: row.padding ?? 0,
+    isActive: Boolean(row.is_active),
+    segmentsJson: row.segments_json ?? null,
+    generatedScript: row.generated_script ?? null,
+    icon: row.icon ?? null,
+    author: row.author ?? null,
+    homepageUrl: row.homepage_url ?? null,
+    tags: parseJsonArray(row.tags as string | null),
+    source: row.source ?? "manual",
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function syncActiveStatuslineToSettings(statusline: ReturnType<typeof rowToStatusLine> | null) {
+  let settings: Record<string, unknown> = {};
+  if (existsSync(SETTINGS_PATH)) {
+    try { settings = JSON.parse(readFileSync(SETTINGS_PATH, "utf-8")); } catch { /* ignore */ }
+  }
+
+  if (!statusline) {
+    delete settings.statusline;
+  } else {
+    const cmd = statusline.rawCommand ?? statusline.runCommand ?? null;
+    if (cmd) {
+      settings.statusline = cmd;
+    } else {
+      delete settings.statusline;
+    }
+  }
+
+  mkdirSync(CLAUDE_DIR, { recursive: true });
+  writeFileSync(SETTINGS_PATH, JSON.stringify(settings, null, 2) + "\n", "utf-8");
+}
+
+export function getAllStatuslines() {
+  return (db.query("SELECT * FROM statuslines ORDER BY name ASC").all() as Record<string, unknown>[]).map(rowToStatusLine);
+}
+
+export function getStatusline(args: { id: number }) {
+  const row = db.query("SELECT * FROM statuslines WHERE id=?").get(args.id) as Record<string, unknown> | null;
+  return row ? rowToStatusLine(row) : null;
+}
+
+export function createStatusline(args: {
+  name: string;
+  description?: string | null;
+  statuslineType?: string;
+  packageName?: string | null;
+  installCommand?: string | null;
+  runCommand?: string | null;
+  rawCommand?: string | null;
+  padding?: number;
+  segmentsJson?: string | null;
+  generatedScript?: string | null;
+  icon?: string | null;
+  author?: string | null;
+  homepageUrl?: string | null;
+  tags?: string[] | null;
+}) {
+  const result = db.prepare(`
+    INSERT INTO statuslines (name, description, statusline_type, package_name, install_command,
+                             run_command, raw_command, padding, segments_json, generated_script,
+                             icon, author, homepage_url, tags)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(
+    args.name,
+    args.description ?? null,
+    args.statuslineType ?? "custom",
+    args.packageName ?? null,
+    args.installCommand ?? null,
+    args.runCommand ?? null,
+    args.rawCommand ?? null,
+    args.padding ?? 0,
+    args.segmentsJson ?? null,
+    args.generatedScript ?? null,
+    args.icon ?? null,
+    args.author ?? null,
+    args.homepageUrl ?? null,
+    args.tags ? JSON.stringify(args.tags) : null,
+  );
+  return rowToStatusLine(db.query("SELECT * FROM statuslines WHERE id=?").get(result.lastInsertRowid as number) as Record<string, unknown>);
+}
+
+export function updateStatusline(args: { id: number } & Partial<Parameters<typeof createStatusline>[0]>) {
+  const existing = db.query("SELECT * FROM statuslines WHERE id=?").get(args.id) as Record<string, unknown>;
+  if (!existing) throw new Error(`Statusline id=${args.id} not found`);
+
+  db.prepare(`
+    UPDATE statuslines SET name=?, description=?, statusline_type=?, package_name=?, install_command=?,
+                           run_command=?, raw_command=?, padding=?, segments_json=?, generated_script=?,
+                           icon=?, author=?, homepage_url=?, tags=?, updated_at=?
+    WHERE id=?
+  `).run(
+    args.name ?? existing.name,
+    "description" in args ? (args.description ?? null) : existing.description,
+    args.statuslineType ?? existing.statusline_type,
+    "packageName" in args ? (args.packageName ?? null) : existing.package_name,
+    "installCommand" in args ? (args.installCommand ?? null) : existing.install_command,
+    "runCommand" in args ? (args.runCommand ?? null) : existing.run_command,
+    "rawCommand" in args ? (args.rawCommand ?? null) : existing.raw_command,
+    args.padding ?? existing.padding,
+    "segmentsJson" in args ? (args.segmentsJson ?? null) : existing.segments_json,
+    "generatedScript" in args ? (args.generatedScript ?? null) : existing.generated_script,
+    "icon" in args ? (args.icon ?? null) : existing.icon,
+    "author" in args ? (args.author ?? null) : existing.author,
+    "homepageUrl" in args ? (args.homepageUrl ?? null) : existing.homepage_url,
+    "tags" in args ? (args.tags ? JSON.stringify(args.tags) : null) : existing.tags,
+    now(),
+    args.id,
+  );
+
+  const updated = rowToStatusLine(db.query("SELECT * FROM statuslines WHERE id=?").get(args.id) as Record<string, unknown>);
+  if (updated.isActive) syncActiveStatuslineToSettings(updated);
+  return updated;
+}
+
+export function deleteStatusline(args: { id: number }) {
+  const row = db.query("SELECT is_active FROM statuslines WHERE id=?").get(args.id) as { is_active: number } | null;
+  if (row?.is_active) syncActiveStatuslineToSettings(null);
+  db.prepare("DELETE FROM statuslines WHERE id=?").run(args.id);
+}
+
+export function activateStatusline(args: { id: number }) {
+  db.prepare("UPDATE statuslines SET is_active=0, updated_at=? WHERE is_active=1").run(now());
+  db.prepare("UPDATE statuslines SET is_active=1, updated_at=? WHERE id=?").run(now(), args.id);
+  const row = db.query("SELECT * FROM statuslines WHERE id=?").get(args.id) as Record<string, unknown> | null;
+  const statusline = row ? rowToStatusLine(row) : null;
+  syncActiveStatuslineToSettings(statusline);
+  return statusline;
+}
+
+export function deactivateStatusline() {
+  db.prepare("UPDATE statuslines SET is_active=0, updated_at=?").run(now());
+  syncActiveStatuslineToSettings(null);
+}
+
+export function getStatuslineGallery() {
+  // Return built-in gallery entries (premade statuslines)
+  return [
+    {
+      id: "starship",
+      name: "Starship",
+      description: "Cross-shell prompt built in Rust",
+      icon: "🚀",
+      author: "starship.rs",
+      homepageUrl: "https://starship.rs",
+      installCommand: "curl -sS https://starship.rs/install.sh | sh",
+      runCommand: "starship prompt",
+      tags: ["popular", "cross-shell"],
+    },
+    {
+      id: "oh-my-posh",
+      name: "Oh My Posh",
+      description: "A prompt theme engine for any shell",
+      icon: "🦄",
+      author: "jan-de-vos.be",
+      homepageUrl: "https://ohmyposh.dev",
+      installCommand: "winget install JanDeDobbeleer.OhMyPosh",
+      runCommand: "oh-my-posh init",
+      tags: ["popular", "cross-shell"],
+    },
+  ];
+}
+
+// ─── Spinner Verbs ────────────────────────────────────────────────────────────
+
+export function getAllSpinnerVerbs() {
+  const verbs = db.query("SELECT * FROM spinner_verbs ORDER BY display_order ASC, verb ASC").all() as Record<string, unknown>[];
+  const cfg = db.query("SELECT mode FROM spinner_verb_config WHERE id=1").get() as { mode: string } | null;
+  return {
+    mode: cfg?.mode ?? "append",
+    verbs: verbs.map((v) => ({
+      id: v.id,
+      verb: v.verb,
+      isEnabled: Boolean(v.is_enabled),
+      displayOrder: v.display_order,
+      createdAt: v.created_at,
+      updatedAt: v.updated_at,
+    })),
+  };
+}
+
+export function createSpinnerVerb(args: { verb: string; isEnabled?: boolean }) {
+  const count = (db.query("SELECT COUNT(*) as c FROM spinner_verbs").get() as { c: number }).c;
+  const result = db.prepare("INSERT INTO spinner_verbs (verb, is_enabled, display_order) VALUES (?, ?, ?)").run(
+    args.verb, args.isEnabled !== false ? 1 : 0, count
+  );
+  return db.query("SELECT * FROM spinner_verbs WHERE id=?").get(result.lastInsertRowid as number);
+}
+
+export function updateSpinnerVerb(args: { id: number; verb?: string; isEnabled?: boolean }) {
+  const existing = db.query("SELECT * FROM spinner_verbs WHERE id=?").get(args.id) as Record<string, unknown>;
+  if (!existing) throw new Error(`SpinnerVerb id=${args.id} not found`);
+  db.prepare("UPDATE spinner_verbs SET verb=?, is_enabled=?, updated_at=? WHERE id=?").run(
+    args.verb ?? existing.verb,
+    "isEnabled" in args ? (args.isEnabled ? 1 : 0) : existing.is_enabled,
+    now(),
+    args.id,
+  );
+  return db.query("SELECT * FROM spinner_verbs WHERE id=?").get(args.id);
+}
+
+export function deleteSpinnerVerb(args: { id: number }) {
+  db.prepare("DELETE FROM spinner_verbs WHERE id=?").run(args.id);
+}
+
+export function reorderSpinnerVerbs(args: { ids: number[] }) {
+  const stmt = db.prepare("UPDATE spinner_verbs SET display_order=?, updated_at=? WHERE id=?");
+  for (let i = 0; i < args.ids.length; i++) {
+    stmt.run(i, now(), args.ids[i]);
+  }
+}
+
+export function setSpinnerVerbMode(args: { mode: string }) {
+  db.prepare("UPDATE spinner_verb_config SET mode=?, updated_at=? WHERE id=1").run(args.mode, now());
+}
