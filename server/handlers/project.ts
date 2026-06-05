@@ -82,8 +82,8 @@ function seedProjectsFromClaudeJson() {
 }
 
 export function getAllProjects() {
-  const count = (db.query("SELECT COUNT(*) as c FROM projects").get() as { c: number }).c;
-  if (count === 0) seedProjectsFromClaudeJson();
+  // Always sync new projects from ~/.claude.json — only adds paths not already tracked
+  seedProjectsFromClaudeJson();
 
   const rows = db.query("SELECT * FROM projects ORDER BY name ASC").all() as Record<string, unknown>[];
   return rows.map((row) => {

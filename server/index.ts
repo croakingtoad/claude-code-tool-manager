@@ -148,7 +148,11 @@ const ROUTES: Record<string, Handler> = {
   // ── Projects ──────────────────────────────────────────────────────────────
   get_all_projects: () => project.getAllProjects(),
   get_project: (b) => project.getProject({ id: num(b.id) }),
-  add_project: (b) => project.addProject({ name: str(b.name) ?? "", path: str(b.path) ?? "", editorType: str(b.editorType ?? b.editor_type) }),
+  add_project: (b) => {
+    // UI sends { project: { name, path } } — unwrap the nested key
+    const p = (b.project ?? b) as Record<string, unknown>;
+    return project.addProject({ name: str(p.name) ?? "", path: str(p.path) ?? "", editorType: str(p.editorType ?? p.editor_type) });
+  },
   remove_project: (b) => { project.removeProject({ id: num(b.id) }); return null; },
   update_project: (b) => project.updateProject(b as Parameters<typeof project.updateProject>[0]),
   toggle_project_favorite: (b) => project.toggleProjectFavorite({ id: num(b.id) }),
