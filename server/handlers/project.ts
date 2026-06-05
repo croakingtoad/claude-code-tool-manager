@@ -81,9 +81,34 @@ function seedProjectsFromClaudeJson() {
   }
 }
 
+function seedProjectsFromFilesystem() {
+  // Scan ~/repos/ (and common project roots) for directories that look like projects
+  const roots = [
+    join(homedir(), "repos"),
+    join(homedir(), "projects"),
+    join(homedir(), "dev"),
+    join(homedir(), "code"),
+    join(homedir(), "work"),
+  ];
+  for (const root of roots) {
+    if (!existsSync(root)) continue;
+    try {
+      for (const entry of readdirSync(root, { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue;
+        const projectPath = join(root, entry.name);
+        const existing = db.query("SELECT id FROM projects WHERE path=?").get(projectPath);
+        if (!existing) {
+          addProject({ name: entry.name, path: projectPath });
+        }
+      }
+    } catch { /* skip unreadable dirs */ }
+  }
+}
+
 export function getAllProjects() {
-  // Always sync new projects from ~/.claude.json — only adds paths not already tracked
+  // Sync from ~/.claude.json and scan filesystem roots
   seedProjectsFromClaudeJson();
+  seedProjectsFromFilesystem();
 
   const rows = db.query("SELECT * FROM projects ORDER BY name ASC").all() as Record<string, unknown>[];
   return rows.map((row) => {
