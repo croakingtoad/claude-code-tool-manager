@@ -202,6 +202,16 @@ export function getClaudeSettings(args: { scope: string; projectPath?: string | 
   return buildSettingsObject(readSettingsFile(path), args.scope);
 }
 
+// Fields the UI can explicitly clear (set to null/undefined to remove from file)
+const NULLABLE_SETTINGS_KEYS = [
+  "alwaysThinkingEnabled", "model", "outputStyle", "language", "defaultMode",
+  "autoModeAllow", "autoModeSoftDeny", "autoModeEnvironment", "disableAutoMode",
+  "modelOverrides", "sandbox", "cleanupPeriodDays", "autoUpdatesChannel",
+  "teammateMode", "plansDirectory", "agentTeam", "apiKeyHelper",
+  "showTurnDuration", "spinnerTipsEnabled", "terminalProgressBarEnabled",
+  "prefersReducedMotion", "respectGitignore",
+];
+
 export function saveClaudeSettings(args: {
   scope: string;
   projectPath?: string | null;
@@ -210,8 +220,18 @@ export function saveClaudeSettings(args: {
   const path = resolveSettingsPath(args.scope, args.projectPath);
   const existing = readSettingsFile(path);
   const raw = settingsToRaw(args.settings);
-  // Merge new values on top of existing — preserves hooks, permissions, env, statusLine, etc.
-  writeSettingsFile(path, { ...existing, ...raw });
+
+  // Start with existing, apply new values on top
+  const merged = { ...existing, ...raw };
+
+  // Explicitly delete keys that the UI is clearing (sent as null, absent from raw)
+  for (const key of NULLABLE_SETTINGS_KEYS) {
+    if (key in args.settings && (args.settings[key] === null || args.settings[key] === undefined)) {
+      delete merged[key];
+    }
+  }
+
+  writeSettingsFile(path, merged);
   return buildSettingsObject(readSettingsFile(path), args.scope);
 }
 
