@@ -301,11 +301,17 @@ db.exec(`
   -- Repos / Marketplace
   CREATE TABLE IF NOT EXISTS repos (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    name TEXT NOT NULL,
-    url TEXT NOT NULL UNIQUE,
+    name TEXT,
+    owner TEXT,
+    repo TEXT,
+    repo_type TEXT NOT NULL DEFAULT 'readme_based',
+    content_type TEXT NOT NULL DEFAULT 'mcp',
+    github_url TEXT NOT NULL UNIQUE,
     description TEXT,
+    is_default INTEGER DEFAULT 0,
     is_enabled INTEGER DEFAULT 1,
-    last_synced_at TEXT,
+    last_fetched_at TEXT,
+    etag TEXT,
     created_at TEXT DEFAULT (datetime('now')),
     updated_at TEXT DEFAULT (datetime('now'))
   );

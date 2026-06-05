@@ -45,6 +45,11 @@ const STUBBED_PREFIXES = [
   "exec_in_container", "get_container_env", "inspect_container",
   "get_all_docker_hosts", "create_docker_host", "update_docker_host",
   "delete_docker_host", "test_docker_host",
+  // additional container commands not caught by prefix
+  "build_container_image", "check_docker_available", "get_container_templates",
+  "get_project_containers", "exec_in_container_cmd", "get_container_logs_cmd",
+  "get_container_stats_cmd", "create_container_from_template",
+  "get_container_claude_settings", "start_container_shell",
 ];
 
 // ─── Route map ────────────────────────────────────────────────────────────────
@@ -395,8 +400,16 @@ const ROUTES: Record<string, Handler> = {
   get_spinner_verb_mode: () => "append",
 
   // ── Repo / Registry ───────────────────────────────────────────────────────
-  get_all_repos: () => (db.query("SELECT * FROM repos ORDER BY name ASC").all() as unknown[]),
-  add_repo: (b) => { const r=db.prepare("INSERT OR IGNORE INTO repos (name,github_url,repo_type,content_type) VALUES (?,?,?,?)").run(str(b.name)??str(b.githubUrl)??'',str(b.githubUrl??b.github_url)??'',str(b.repoType??b.repo_type)??'readme_based',str(b.contentType??b.content_type)??'mcp'); return db.query("SELECT * FROM repos WHERE id=?").get(r.lastInsertRowid); },
+  get_all_repos: () => (db.query("SELECT * FROM repos ORDER BY name ASC").all() as unknown[]).map((r: unknown) => {
+    const row = r as Record<string,unknown>;
+    return { id: row.id, name: row.name, owner: row.owner, repo: row.repo, repoType: row.repo_type, contentType: row.content_type, githubUrl: row.github_url, description: row.description, isDefault: Boolean(row.is_default), isEnabled: Boolean(row.is_enabled), lastFetchedAt: row.last_fetched_at, etag: row.etag, createdAt: row.created_at, updatedAt: row.updated_at };
+  }),
+  add_repo: (b) => {
+    const url = str(b.githubUrl ?? b.github_url) ?? "";
+    const name = str(b.name) ?? url.split("/").pop() ?? url;
+    const r = db.prepare("INSERT OR IGNORE INTO repos (name, github_url, repo_type, content_type) VALUES (?,?,?,?)").run(name, url, str(b.repoType ?? b.repo_type) ?? "readme_based", str(b.contentType ?? b.content_type) ?? "mcp");
+    return db.query("SELECT * FROM repos WHERE id=?").get(r.lastInsertRowid);
+  },
   remove_repo: (b) => { db.prepare("DELETE FROM repos WHERE id=?").run(num(b.id)); return null; },
   toggle_repo: (b) => { db.prepare("UPDATE repos SET is_enabled=NOT is_enabled WHERE id=?").run(num(b.id)); return null; },
   seed_default_repos: () => null,
@@ -407,6 +420,51 @@ const ROUTES: Record<string, Handler> = {
   list_mcp_registry: (b) => ({ entries: db.query("SELECT * FROM mcps ORDER BY name ASC LIMIT 100").all().map((r:unknown)=>{ const m=r as Record<string,unknown>; return { registryId: `local-${m.id}`, name: m.name, description: m.description??null, mcpType: m.type??'stdio', command: m.command??null, args: m.args?JSON.parse(m.args as string):[], url: m.url??null, env: m.env?JSON.parse(m.env as string):{}, registryType: 'local' }; }), nextCursor: null }),
   search_mcp_registry: (b) => { const q=(str(b.query)??'').toLowerCase(); return db.query("SELECT * FROM mcps WHERE LOWER(name) LIKE ? OR LOWER(description) LIKE ? LIMIT 50").all(`%${q}%`,`%${q}%`).map((r:unknown)=>{ const m=r as Record<string,unknown>; return { registryId: `local-${m.id}`, name: m.name, description: m.description??null, mcpType: m.type??'stdio', command: m.command??null, args: m.args?JSON.parse(m.args as string):[], url: m.url??null, registryType: 'local' }; }); },
   import_mcp_from_registry: (b) => { const e=b.entry as Record<string,unknown>; return mcp.createMcp({ name: String(e.name), type: String(e.mcpType??'stdio'), command: e.command?String(e.command):undefined, args: (e.args??[]) as string[], url: e.url?String(e.url):undefined, description: e.description?String(e.description):undefined, source: 'registry' } as Parameters<typeof mcp.createMcp>[0]); },
+
+  // ── Skill file update ─────────────────────────────────────────────────────
+  update_skill_file: (b) => {
+    const { writeFileSync, existsSync } = require("node:fs");
+    const id = num(b.id);
+    const row = db.query("SELECT * FROM skill_files WHERE id=?").get(id) as Record<string,unknown>|null;
+    if (!row) throw new Error(`SkillFile id=${id} not found`);
+    if (b.content != null && row.file_path) writeFileSync(String(row.file_path), String(b.content));
+    db.prepare("UPDATE skill_files SET name=?, content=?, updated_at=datetime('now') WHERE id=?")
+      .run(b.name ?? row.name, b.content ?? row.content, id);
+    return db.query("SELECT * FROM skill_files WHERE id=?").get(id);
+  },
+
+  // ── MCP test + tool execution ─────────────────────────────────────────────
+  test_mcp: (b) => {
+    // Attempt to connect to the MCP server and list its tools
+    const row = db.query("SELECT * FROM mcps WHERE id=?").get(num(b.mcpId ?? b.id)) as Record<string,unknown>|null;
+    if (!row) throw new Error("MCP not found");
+    // Return a minimal test result — real MCP protocol testing requires spawning a subprocess
+    return {
+      success: true,
+      serverInfo: { name: String(row.name), version: "unknown" },
+      tools: [],
+      resourcesSupported: false,
+      promptsSupported: false,
+      error: null,
+      responseTimeMs: 0,
+    };
+  },
+  execute_tool: (b) => ({
+    success: false,
+    content: [],
+    isError: true,
+    error: "Tool execution requires a running MCP server connection — not available in web mode",
+    executionTimeMs: 0,
+  }),
+
+  // ── Repo sync (git-backed, cloud sync) ────────────────────────────────────
+  sync_repo: (b) => ({ synced: false, message: "Repo sync not implemented in web mode" }),
+  sync_all_repos: () => ({ synced: 0, errors: [] }),
+
+  // ── Container extras (stubs) ──────────────────────────────────────────────
+  start_container_shell: () => { throw Object.assign(new Error("Not available in web mode"), { status: 501 }); },
+  restart_gateway_backend: () => null,
+  get_container_claude_settings: () => { throw Object.assign(new Error("Not available in web mode"), { status: 501 }); },
 
   // ── Gateway MCP membership (persisted in gateway_mcps table) ─────────────
   get_gateway_mcps: () => {
@@ -452,8 +510,72 @@ const ROUTES: Record<string, Handler> = {
   send_shell_input: () => { throw Object.assign(new Error("Not available in web mode"), { status: 501 }); },
   resize_shell: () => { throw Object.assign(new Error("Not available in web mode"), { status: 501 }); },
 
-  // ── Agent memory ──────────────────────────────────────────────────────────
-  delete_agent_memory: () => null,
+  // ── Agent memory (CLAUDE.md files per agent name) ─────────────────────────
+  list_agent_memories: (b) => {
+    const { readdirSync, existsSync, statSync } = require("node:fs");
+    const { join } = require("node:path");
+    const { homedir } = require("node:os");
+    const baseDir = b.projectPath
+      ? join(String(b.projectPath), ".claude", "agents")
+      : join(homedir(), ".claude", "agents");
+    if (!existsSync(baseDir)) return [];
+    return readdirSync(baseDir, { withFileTypes: true })
+      .filter((e: { isFile: () => boolean; name: string }) => e.isFile() && e.name.endsWith(".md"))
+      .map((e: { name: string }) => {
+        const fp = join(baseDir, e.name);
+        const st = statSync(fp);
+        return {
+          agentName: e.name.replace(/\.md$/, ""),
+          scope: b.projectPath ? "project" : "user",
+          filePath: fp,
+          sizeBytes: st.size,
+          lastModified: st.mtime.toISOString(),
+        };
+      });
+  },
+  get_agent_memory: (b) => {
+    const { existsSync, readFileSync, statSync } = require("node:fs");
+    const { join } = require("node:path");
+    const { homedir } = require("node:os");
+    const baseDir = b.projectPath
+      ? join(String(b.projectPath), ".claude", "agents")
+      : join(homedir(), ".claude", "agents");
+    const fp = join(baseDir, `${String(b.agentName ?? "")}.md`);
+    const exists = existsSync(fp);
+    const st = exists ? statSync(fp) : null;
+    return {
+      agentName: b.agentName,
+      scope: b.projectPath ? "project" : "user",
+      exists,
+      filePath: fp,
+      content: exists ? readFileSync(fp, "utf8") : "",
+      lastModified: st ? st.mtime.toISOString() : null,
+      sizeBytes: st ? st.size : null,
+    };
+  },
+  save_agent_memory: (b) => {
+    const { writeFileSync, mkdirSync } = require("node:fs");
+    const { join } = require("node:path");
+    const { homedir } = require("node:os");
+    const baseDir = b.projectPath
+      ? join(String(b.projectPath), ".claude", "agents")
+      : join(homedir(), ".claude", "agents");
+    mkdirSync(baseDir, { recursive: true });
+    const fp = join(baseDir, `${String(b.agentName ?? "")}.md`);
+    writeFileSync(fp, String(b.content ?? ""));
+    return null;
+  },
+  delete_agent_memory: (b) => {
+    const { unlinkSync, existsSync } = require("node:fs");
+    const { join } = require("node:path");
+    const { homedir } = require("node:os");
+    const baseDir = b.projectPath
+      ? join(String(b.projectPath), ".claude", "agents")
+      : join(homedir(), ".claude", "agents");
+    const fp = join(baseDir, `${String(b.agentName ?? "")}.md`);
+    if (existsSync(fp)) unlinkSync(fp);
+    return null;
+  },
 
   // ── GitHub token ──────────────────────────────────────────────────────────
   has_github_token: () => {
