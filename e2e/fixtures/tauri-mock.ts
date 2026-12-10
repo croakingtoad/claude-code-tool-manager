@@ -175,7 +175,7 @@ export const mockData = {
 };
 
 /**
- * Inject Tauri API mocks into the page
+ * Mock the web API (POST /api/<command>) that the app's invoke() shim calls
  */
 export async function mockTauriApi(page: Page) {
 	await page.addInitScript(() => {
@@ -537,32 +537,60 @@ export async function mockTauriApi(page: Page) {
 				case 'get_last_seen_version':
 					return null;
 
+				// List commands added in the web conversion: empty lists, not null
+				case 'get_all_containers':
+				case 'get_all_rules':
+				case 'get_global_rules':
+				case 'get_all_spinner_verbs':
+				case 'get_global_commands':
+				case 'get_session_projects':
+				case 'get_gateway_mcps':
+				case 'get_project_skills':
+				case 'get_project_subagents':
+				case 'get_project_commands':
+				case 'get_project_hooks':
+				case 'get_hook_templates':
+				case 'get_custom_sounds':
+				case 'get_system_sounds':
+				case 'get_all_repo_items':
+				case 'get_statusline_gallery_cache':
+				case 'fetch_statusline_gallery':
+					return [];
+				case 'get_spinner_verb_mode':
+					return 'append';
+
 				default:
 					console.warn(`[Tauri Mock] Unhandled command: ${cmd}`);
 					return null;
 			}
 		};
 
-		// Define __TAURI_INTERNALS__ for Tauri v2
-		Object.defineProperty(window, '__TAURI_INTERNALS__', {
-			value: {
-				invoke: mockInvoke,
-				transformCallback: (callback: any) => callback,
-				convertFileSrc: (src: string) => src
-			},
-			writable: true,
-			configurable: true
-		});
-
-		// Also define __TAURI__ for compatibility
-		Object.defineProperty(window, '__TAURI__', {
-			value: {
-				invoke: mockInvoke
-			},
-			writable: true,
-			configurable: true
-		});
+		// The route handler below calls this to answer each /api/<command> request
+		(window as any).__MOCK_INVOKE__ = mockInvoke;
 	});
+
+	// The web app's invoke() shim POSTs to /api/<command> with the args as JSON body.
+	// Answer every such request from mockInvoke so no request reaches the dev proxy.
+	await page.route(
+		(url) => url.pathname.startsWith('/api/'),
+		async (route) => {
+			const request = route.request();
+			const cmd = new URL(request.url()).pathname.slice('/api/'.length);
+			const args = request.postDataJSON() ?? undefined;
+			try {
+				const result = await page.evaluate(
+					({ cmd, args }) => (window as any).__MOCK_INVOKE__(cmd, args),
+					{ cmd, args }
+				);
+				await route.fulfill({ json: result ?? null });
+			} catch (e) {
+				// Page navigated away (request is gone) or a mock handler threw: answer with an error
+				await route
+					.fulfill({ status: 500, json: { error: String(e) } })
+					.catch(() => {});
+			}
+		}
+	);
 }
 
 /**
