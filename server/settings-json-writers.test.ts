@@ -1,14 +1,13 @@
-import { beforeAll, describe, expect, mock, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { beforeAll, describe, expect, test } from "bun:test";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import * as os from "node:os";
 import { join } from "node:path";
 
 // USER_SETTINGS_PATH is computed from homedir() at import time, and misc.ts opens the DB on import.
-// Mock node:os and point CCTM_DB_PATH at a temp dir so the real ~/.claude is never touched.
-const home = mkdtempSync(join(os.tmpdir(), "cctm-settings-json-"));
+// server/test-preload.ts mocks node:os so homedir() is one temp dir for the whole run, and sets
+// CCTM_DB_PATH to a temp DB, so the real ~/.claude is never touched.
+const home = os.homedir();
 process.env.HOME = home;
-process.env.CCTM_DB_PATH = join(home, "cctm-app.db");
-mock.module("node:os", () => ({ ...os, homedir: () => home }));
 const project = join(home, "proj");
 const userPath = join(home, ".claude", "settings.json");
 const projectPath = join(project, ".claude", "settings.json");
@@ -18,7 +17,7 @@ mkdirSync(join(project, ".claude"), { recursive: true });
 let cs: typeof import("./handlers/claude_settings");
 let misc: typeof import("./handlers/misc");
 beforeAll(async () => {
-  expect((await import("node:os")).homedir()).toBe(home);
+  expect(home.startsWith(os.tmpdir())).toBe(true);
   cs = await import("./handlers/claude_settings");
   misc = await import("./handlers/misc");
 });
