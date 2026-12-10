@@ -3,7 +3,7 @@
  * src-tauri/src/services/statusline_writer.rs `mod tests`).
  */
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -18,6 +18,7 @@ import {
   generateScriptFromSegmentsWithTheme,
   parseSegmentsPayload,
   powerlineDefaultBg,
+  pyText,
   pythonCommand,
   writeStatuslineScript,
   type StatusLineSegment,
@@ -868,6 +869,42 @@ describe("generated Python is valid", () => {
       expect(plain).toBe("Opus | $1.50 ctx 42%\nv2.1.0\n");
     });
   });
+});
+
+describe("user text is escaped, not pasted into the Python (MAINT-201)", () => {
+  // Quotes, braces, backslashes, a newline, a control char, and an f-string payload.
+  const hostile = (marker: string) => `a"b {x} {{y}} c\\d\\" e\nf\x07g {__import__('os').system('touch ${marker}')} ü`;
+
+  test("pyText escapes for plain and f-string literals", () => {
+    expect(pyText(`a"b\\c`, false)).toBe(`a\\"b\\\\c`);
+    expect(pyText("{x}", false)).toBe("{x}");
+    expect(pyText("{x}", true)).toBe("{{x}}");
+    expect(pyText("1\n2\r3\t4\x00\x7f", false)).toBe("1\\n2\\r3\\t4\\x00\\x7f");
+    expect(pyText("·ü", true)).toBe("·ü");
+  });
+
+  for (const theme of ["default", "powerline", "powerline_round"]) {
+    test(`label, separator and custom text render literally and run no code (${theme})`, () => {
+      withTempDir((dir) => {
+        const marker = join(dir, "pwned");
+        const text = hostile(marker);
+        const segments = [
+          { ...segWith("version", null, text, null, null), position: 0 },
+          { ...seg("separator", true), separatorChar: text, position: 1 },
+          { ...seg("custom_text", true), customText: text, position: 2 },
+        ];
+        const path = writeStatuslineScript(dir, generateScriptFromSegmentsWithTheme(segments, theme));
+        const r = python([path], JSON.stringify({ version: "2.1.0" }));
+        expect(r.err).toBe("");
+        expect(r.code).toBe(0);
+        expect(existsSync(marker)).toBe(false);
+        const plain = r.out.replace(/\x1b\[[0-9;]*m/g, "");
+        expect(plain).toContain(`${text} v2.1.0`);
+        // separators are dropped by the powerline themes
+        expect(plain.split(text).length - 1).toBe(theme === "default" ? 3 : 2);
+      });
+    });
+  }
 });
 
 describe("writeStatuslineScript / parseSegmentsPayload / pythonCommand", () => {
