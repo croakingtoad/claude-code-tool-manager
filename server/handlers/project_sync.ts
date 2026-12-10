@@ -210,7 +210,8 @@ export function syncProjectConfig(args: { projectId: number }): null {
 
   // Check .mcp.json parses before touching ~/.claude.json, so a bad file fails the sync whole.
   readJsonObject(join(projectPath, ".mcp.json"), ".mcp.json");
-  writeProjectToClaudeJson(join(homedir(), ".claude.json"), projectPath, mcps);
+  // HOME per call: Bun's os.homedir() ignores later changes to process.env.HOME.
+  writeProjectToClaudeJson(join(process.env.HOME || homedir(), ".claude.json"), projectPath, mcps);
   writeProjectMcpJson(projectPath, mcps);
   return null;
 }

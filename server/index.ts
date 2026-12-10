@@ -261,7 +261,16 @@ const ROUTES: Record<string, Handler> = {
   toggle_global_rule:      (b) => { const id = num(b.ruleId ?? b.id); const row = db.query("SELECT is_global FROM rules WHERE id=?").get(id) as {is_global:number}|null; if(row) db.prepare("UPDATE rules SET is_global=? WHERE id=?").run(row.is_global?0:1,id); return null; },
 
   // ── Toggle project assignments ─────────────────────────────────────────────
-  toggle_project_mcp:      (b) => { const pid=num(b.projectId??b.project_id), mid=num(b.mcpId??b.mcp_id); const row=db.query("SELECT is_enabled FROM project_mcps WHERE project_id=? AND mcp_id=?").get(pid,mid) as {is_enabled:number}|null; if(row) db.prepare("UPDATE project_mcps SET is_enabled=? WHERE project_id=? AND mcp_id=?").run(row.is_enabled?0:1,pid,mid); return null; },
+  toggle_project_mcp:      (b) => {
+    // The UI sends { assignmentId, enabled } with the project_mcps row id (upstream toggle_project_mcp_in_db).
+    const assignmentId = b.assignmentId ?? b.assignment_id;
+    if (assignmentId != null && typeof b.enabled === "boolean") {
+      const res = db.prepare("UPDATE project_mcps SET is_enabled=? WHERE id=?").run(b.enabled ? 1 : 0, num(assignmentId));
+      if (res.changes === 0) throw new Error(`Project MCP assignment ${assignmentId} not found`);
+      return null;
+    }
+    const pid=num(b.projectId??b.project_id), mid=num(b.mcpId??b.mcp_id); const row=db.query("SELECT is_enabled FROM project_mcps WHERE project_id=? AND mcp_id=?").get(pid,mid) as {is_enabled:number}|null; if(row) db.prepare("UPDATE project_mcps SET is_enabled=? WHERE project_id=? AND mcp_id=?").run(row.is_enabled?0:1,pid,mid); return null;
+  },
   toggle_project_skill:    (b) => { const pid=num(b.projectId??b.project_id), sid=num(b.skillId??b.skill_id); const row=db.query("SELECT is_enabled FROM project_skills WHERE project_id=? AND skill_id=?").get(pid,sid) as {is_enabled:number}|null; if(row) db.prepare("UPDATE project_skills SET is_enabled=? WHERE project_id=? AND skill_id=?").run(row.is_enabled?0:1,pid,sid); return null; },
   toggle_project_command:  (b) => { const pid=num(b.projectId??b.project_id), cid=num(b.commandId??b.command_id); const row=db.query("SELECT is_enabled FROM project_commands WHERE project_id=? AND command_id=?").get(pid,cid) as {is_enabled:number}|null; if(row) db.prepare("UPDATE project_commands SET is_enabled=? WHERE project_id=? AND command_id=?").run(row.is_enabled?0:1,pid,cid); return null; },
   toggle_project_subagent: (b) => { const pid=num(b.projectId??b.project_id), sid=num(b.subagentId??b.subagent_id); const row=db.query("SELECT is_enabled FROM project_subagents WHERE project_id=? AND subagent_id=?").get(pid,sid) as {is_enabled:number}|null; if(row) db.prepare("UPDATE project_subagents SET is_enabled=? WHERE project_id=? AND subagent_id=?").run(row.is_enabled?0:1,pid,sid); return null; },
