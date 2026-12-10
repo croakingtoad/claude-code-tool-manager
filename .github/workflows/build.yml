@@ -12,7 +12,8 @@ concurrency:
 
 jobs:
   frontend-tests:
-    runs-on: ubuntu-latest
+    # Playwright has no Chromium build for ubuntu-26.04, which ubuntu-latest now resolves to (MAINT-226)
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
