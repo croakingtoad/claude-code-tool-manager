@@ -40,15 +40,19 @@ function syncActiveStatuslineToSettings(statusline: ReturnType<typeof rowToStatu
     try { settings = JSON.parse(readFileSync(SETTINGS_PATH, "utf-8")); } catch { /* ignore */ }
   }
 
-  if (!statusline) {
-    delete settings.statusline;
+  // Claude Code reads `statusLine` (camelCase). Earlier CCTM builds wrote a
+  // lowercase `statusline` key that Claude Code ignores; drop it on every sync.
+  delete settings.statusline;
+
+  const cmd = statusline ? (statusline.rawCommand ?? statusline.runCommand ?? null) : null;
+  if (statusline && cmd) {
+    // Same shape as upstream statusline_writer.rs: { type, command, padding? }
+    const config: Record<string, unknown> = { type: "command", command: cmd };
+    const padding = Number(statusline.padding) || 0;
+    if (padding > 0) config.padding = padding;
+    settings.statusLine = config;
   } else {
-    const cmd = statusline.rawCommand ?? statusline.runCommand ?? null;
-    if (cmd) {
-      settings.statusline = cmd;
-    } else {
-      delete settings.statusline;
-    }
+    delete settings.statusLine;
   }
 
   mkdirSync(CLAUDE_DIR, { recursive: true });
