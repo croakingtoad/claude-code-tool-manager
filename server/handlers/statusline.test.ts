@@ -156,13 +156,49 @@ describe("activateStatusline", () => {
     expect(run(home, `return sl.activateStatusline({ id: 999 });`).error).toBe("StatusLine not found");
   });
 
-  test("invalid settings.json is replaced by an object holding statusLine", () => {
+  const CORRUPT = "not json {{{";
+  const corruptHome = () => {
     const home = tempHome();
     mkdirSync(join(home, ".claude"), { recursive: true });
-    writeFileSync(join(home, ".claude", "settings.json"), "not json {{{");
-    const r = run(home, `const c = sl.createStatusline({ name: "Raw", statuslineType: "raw", rawCommand: "echo hi" }); return sl.activateStatusline({ id: c.id });`);
-    expect(r.error).toBeUndefined();
-    expect(settingsOf(home)).toEqual({ statusLine: { type: "command", command: "echo hi" } });
+    writeFileSync(join(home, ".claude", "settings.json"), CORRUPT);
+    return home;
+  };
+  const rawSettings = (home: string) => readFileSync(join(home, ".claude", "settings.json"), "utf-8");
+
+  for (const [label, fields] of [
+    ["custom", { name: "Custom", statuslineType: "custom", segmentsJson: SEGMENTS }],
+    ["premade", { name: "Star", statuslineType: "premade", runCommand: "starship prompt" }],
+    ["raw", { name: "Raw", statuslineType: "raw", rawCommand: "echo hi" }],
+  ] as const) {
+    test(`${label}: unparseable settings.json errors and is left untouched`, () => {
+      const home = corruptHome();
+      const r = run(home, `
+        const c = sl.createStatusline(${JSON.stringify(fields)});
+        let error = null;
+        try { sl.activateStatusline({ id: c.id }); } catch (e) { error = e.message; }
+        return { error2: error, after: sl.getStatusline({ id: c.id }) };
+      `);
+      expect(r.error2).toContain("Refusing to overwrite it");
+      expect(rawSettings(home)).toBe(CORRUPT);
+      expect(r.after.isActive).toBe(false);
+      expect(r.after.generatedScript).toBeNull();
+      expect(existsSync(join(home, ".claude", "statusline.py"))).toBe(false);
+    });
+  }
+
+  test("deactivate with an unparseable settings.json errors and leaves it and the active statusline alone", () => {
+    const home = tempHome();
+    const r = run(home, `
+      const c = sl.createStatusline({ name: "Raw", statuslineType: "raw", rawCommand: "echo hi" });
+      sl.activateStatusline({ id: c.id });
+      require("node:fs").writeFileSync(${JSON.stringify(join(home, ".claude", "settings.json"))}, ${JSON.stringify(CORRUPT)});
+      let error = null;
+      try { sl.deactivateStatusline(); } catch (e) { error = e.message; }
+      return { error2: error, after: sl.getStatusline({ id: c.id }) };
+    `);
+    expect(r.error2).toContain("Refusing to overwrite it");
+    expect(rawSettings(home)).toBe(CORRUPT);
+    expect(r.after.isActive).toBe(true);
   });
 });
 

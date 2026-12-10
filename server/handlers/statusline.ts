@@ -5,7 +5,7 @@ import db from "../db.ts";
 import { parseJsonArray, now } from "../utils.ts";
 import { join } from "node:path";
 import { homedir } from "node:os";
-import { existsSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import {
   generateScriptFromSegmentsWithTheme,
   parseSegmentsPayload,
@@ -13,8 +13,8 @@ import {
   writeStatuslineScript,
 } from "../statusline-script.ts";
 
-// Resolved per call so the Claude dir follows HOME (tests point it at a temp dir).
-const claudeDir = () => join(homedir(), ".claude");
+// Resolved per call from HOME: Bun's os.homedir() ignores later changes to process.env.HOME.
+const claudeDir = () => join(process.env.HOME || homedir(), ".claude");
 const settingsPath = () => join(claudeDir(), "settings.json");
 
 function rowToStatusLine(row: Record<string, unknown>) {
@@ -71,13 +71,15 @@ function resolveStatuslineCommand(sl: StatusLine): string {
   }
 }
 
-/** Write `statusLine` for the given command (null removes it), keeping every other setting. */
-function writeStatusLineSetting(command: string | null, padding: number) {
-  const path = settingsPath();
-  let settings: Record<string, unknown> = {};
-  if (existsSync(path)) {
-    try { settings = JSON.parse(readFileSync(path, "utf-8")); } catch { /* ignore */ }
-  }
+/**
+ * Point settings.json at the active statusline (null removes statusLine), keeping every other setting.
+ * settings.json is read strictly first: an unparseable file throws before the script, the DB or the
+ * file itself is touched.
+ */
+function syncActiveStatuslineToSettings(statusline: StatusLine | null) {
+  const settings = readSettingsStrict();
+  const command = statusline ? resolveStatuslineCommand(statusline) : null;
+  const padding = statusline ? Number(statusline.padding) || 0 : 0;
 
   // Claude Code reads `statusLine` (camelCase). Earlier CCTM builds wrote a
   // lowercase `statusline` key that Claude Code ignores; drop it on every sync.
@@ -92,14 +94,7 @@ function writeStatusLineSetting(command: string | null, padding: number) {
     delete settings.statusLine;
   }
 
-  mkdirSync(claudeDir(), { recursive: true });
-  writeFileSync(path, JSON.stringify(settings, null, 2) + "\n", "utf-8");
-}
-
-/** Point settings.json at the active statusline, or remove statusLine when there is none. */
-function syncActiveStatuslineToSettings(statusline: StatusLine | null) {
-  if (!statusline) return writeStatusLineSetting(null, 0);
-  writeStatusLineSetting(resolveStatuslineCommand(statusline), Number(statusline.padding) || 0);
+  writeSettings(settings);
 }
 
 const getRow = (id: number) => db.query("SELECT * FROM statuslines WHERE id=?").get(id) as Record<string, unknown> | null;
@@ -229,8 +224,8 @@ export function activateStatusline(args: { id: number }) {
 }
 
 export function deactivateStatusline() {
-  db.prepare("UPDATE statuslines SET is_active=0, updated_at=?").run(now());
   syncActiveStatuslineToSettings(null);
+  db.prepare("UPDATE statuslines SET is_active=0, updated_at=?").run(now());
 }
 
 export function getStatuslineGallery() {
@@ -279,19 +274,27 @@ export function getAllSpinnerVerbs() {
   };
 }
 
+function requireVerb(verb: string | undefined): string {
+  const trimmed = (verb ?? "").trim();
+  if (!trimmed) throw Object.assign(new Error("Spinner verb must not be empty"), { status: 400 });
+  return trimmed;
+}
+
 export function createSpinnerVerb(args: { verb: string; isEnabled?: boolean }) {
+  const verb = requireVerb(args.verb);
   const count = (db.query("SELECT COUNT(*) as c FROM spinner_verbs").get() as { c: number }).c;
   const result = db.prepare("INSERT INTO spinner_verbs (verb, is_enabled, display_order) VALUES (?, ?, ?)").run(
-    args.verb, args.isEnabled !== false ? 1 : 0, count
+    verb, args.isEnabled !== false ? 1 : 0, count
   );
   return db.query("SELECT * FROM spinner_verbs WHERE id=?").get(result.lastInsertRowid as number);
 }
 
-export function updateSpinnerVerb(args: { id: number; verb?: string; isEnabled?: boolean }) {
+export function updateSpinnerVerb(args: { id: number; verb?: string | null; isEnabled?: boolean }) {
+  const verb = args.verb == null ? undefined : requireVerb(args.verb);
   const existing = db.query("SELECT * FROM spinner_verbs WHERE id=?").get(args.id) as Record<string, unknown>;
   if (!existing) throw new Error(`SpinnerVerb id=${args.id} not found`);
   db.prepare("UPDATE spinner_verbs SET verb=?, is_enabled=?, updated_at=? WHERE id=?").run(
-    args.verb ?? existing.verb,
+    verb ?? existing.verb,
     "isEnabled" in args ? (args.isEnabled ? 1 : 0) : existing.is_enabled,
     now(),
     args.id,
@@ -312,4 +315,57 @@ export function reorderSpinnerVerbs(args: { ids: number[] }) {
 
 export function setSpinnerVerbMode(args: { mode: string }) {
   db.prepare("UPDATE spinner_verb_config SET mode=?, updated_at=? WHERE id=1").run(args.mode, now());
+}
+
+/** Read ~/.claude/settings.json. Missing file → {}. Unparseable file → throw, so a sync never overwrites it. */
+function readSettingsStrict(): Record<string, unknown> {
+  const SETTINGS_PATH = settingsPath();
+  if (!existsSync(SETTINGS_PATH)) return {};
+  const text = readFileSync(SETTINGS_PATH, "utf-8");
+  if (!text.trim()) return {};
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch (err) {
+    throw new Error(`Failed to parse ${SETTINGS_PATH}: ${err instanceof Error ? err.message : String(err)}. Refusing to overwrite it.`);
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error(`${SETTINGS_PATH} is not a JSON object`);
+  }
+  return parsed as Record<string, unknown>;
+}
+
+/**
+ * Port of upstream sync_spinner_verbs_from_db: write the enabled verbs (display order)
+ * and the mode to settings.spinnerVerbs, or remove the key when none are enabled.
+ * Every other key in settings.json is kept. Errors propagate so the endpoint fails.
+ */
+export function syncSpinnerVerbs() {
+  const { mode, verbs } = getAllSpinnerVerbs();
+  const enabled = verbs
+    .filter((v) => v.isEnabled && typeof v.verb === "string" && v.verb.trim() !== "")
+    .map((v) => v.verb as string);
+
+  const settings = readSettingsStrict();
+  if (enabled.length > 0) {
+    settings.spinnerVerbs = { mode, verbs: enabled };
+  } else {
+    delete settings.spinnerVerbs;
+  }
+
+  writeSettings(settings);
+}
+
+/** Port of upstream read_current_spinner_verbs_config: settings.spinnerVerbs or null. */
+export function readCurrentSpinnerVerbsConfig() {
+  return readSettingsStrict().spinnerVerbs ?? null;
+}
+
+/** Write ~/.claude/settings.json, keeping the file's existing permissions. */
+function writeSettings(settings: Record<string, unknown>) {
+  const path = settingsPath();
+  mkdirSync(claudeDir(), { recursive: true });
+  const mode = existsSync(path) ? statSync(path).mode & 0o777 : 0o600;
+  writeFileSync(path, JSON.stringify(settings, null, 2) + "\n", { encoding: "utf-8", mode });
+  chmodSync(path, mode);
 }

@@ -22,6 +22,7 @@ import * as skill from "./handlers/skill.ts";
 import * as subagent from "./handlers/subagent.ts";
 import * as hook from "./handlers/hook.ts";
 import * as project from "./handlers/project.ts";
+import * as projectSync from "./handlers/project_sync.ts";
 import * as rule from "./handlers/rule.ts";
 import * as profile from "./handlers/profile.ts";
 import * as memory from "./handlers/memory.ts";
@@ -31,6 +32,7 @@ import * as sound from "./handlers/sound.ts";
 import * as keybinding from "./handlers/keybinding.ts";
 import * as misc from "./handlers/misc.ts";
 import * as cloudSync from "./handlers/cloud_sync.ts";
+import * as globalSync from "./handlers/global_sync.ts";
 
 const PORT = parseInt(process.env.API_PORT ?? "3020", 10);
 
@@ -66,7 +68,12 @@ const ROUTES: Record<string, Handler> = {
   get_global_mcps: () => mcp.getGlobalMcps(),
   add_global_mcp: (b) => { mcp.addGlobalMcp({ mcpId: num(b.mcpId ?? b.mcp_id) }); return null; },
   remove_global_mcp: (b) => { mcp.removeGlobalMcp({ mcpId: num(b.mcpId ?? b.mcp_id) }); return null; },
-  toggle_global_mcp_assignment: (b) => { mcp.toggleGlobalMcpAssignment({ mcpId: num(b.mcpId ?? b.mcp_id) }); return null; },
+  toggle_global_mcp_assignment: (b) => {
+    // The UI sends { id: <global_mcps id>, enabled }; older callers send { mcpId }.
+    if (b.id !== undefined && typeof b.enabled === "boolean") mcp.setGlobalMcpEnabled({ id: num(b.id), enabled: b.enabled });
+    else mcp.toggleGlobalMcpAssignment({ mcpId: num(b.mcpId ?? b.mcp_id) });
+    return null;
+  },
   assign_mcp_to_project: (b) => { mcp.assignMcpToProject({ projectId: num(b.projectId ?? b.project_id), mcpId: num(b.mcpId ?? b.mcp_id) }); return null; },
   remove_mcp_from_project: (b) => { mcp.removeMcpFromProject({ projectId: num(b.projectId ?? b.project_id), mcpId: num(b.mcpId ?? b.mcp_id) }); return null; },
   toggle_project_mcp_assignment: (b) => { mcp.toggleProjectMcpAssignment({ projectId: num(b.projectId ?? b.project_id), mcpId: num(b.mcpId ?? b.mcp_id) }); return null; },
@@ -254,7 +261,16 @@ const ROUTES: Record<string, Handler> = {
   toggle_global_rule:      (b) => { const id = num(b.ruleId ?? b.id); const row = db.query("SELECT is_global FROM rules WHERE id=?").get(id) as {is_global:number}|null; if(row) db.prepare("UPDATE rules SET is_global=? WHERE id=?").run(row.is_global?0:1,id); return null; },
 
   // ── Toggle project assignments ─────────────────────────────────────────────
-  toggle_project_mcp:      (b) => { const pid=num(b.projectId??b.project_id), mid=num(b.mcpId??b.mcp_id); const row=db.query("SELECT is_enabled FROM project_mcps WHERE project_id=? AND mcp_id=?").get(pid,mid) as {is_enabled:number}|null; if(row) db.prepare("UPDATE project_mcps SET is_enabled=? WHERE project_id=? AND mcp_id=?").run(row.is_enabled?0:1,pid,mid); return null; },
+  toggle_project_mcp:      (b) => {
+    // The UI sends { assignmentId, enabled } with the project_mcps row id (upstream toggle_project_mcp_in_db).
+    const assignmentId = b.assignmentId ?? b.assignment_id;
+    if (assignmentId != null && typeof b.enabled === "boolean") {
+      const res = db.prepare("UPDATE project_mcps SET is_enabled=? WHERE id=?").run(b.enabled ? 1 : 0, num(assignmentId));
+      if (res.changes === 0) throw new Error(`Project MCP assignment ${assignmentId} not found`);
+      return null;
+    }
+    const pid=num(b.projectId??b.project_id), mid=num(b.mcpId??b.mcp_id); const row=db.query("SELECT is_enabled FROM project_mcps WHERE project_id=? AND mcp_id=?").get(pid,mid) as {is_enabled:number}|null; if(row) db.prepare("UPDATE project_mcps SET is_enabled=? WHERE project_id=? AND mcp_id=?").run(row.is_enabled?0:1,pid,mid); return null;
+  },
   toggle_project_skill:    (b) => { const pid=num(b.projectId??b.project_id), sid=num(b.skillId??b.skill_id); const row=db.query("SELECT is_enabled FROM project_skills WHERE project_id=? AND skill_id=?").get(pid,sid) as {is_enabled:number}|null; if(row) db.prepare("UPDATE project_skills SET is_enabled=? WHERE project_id=? AND skill_id=?").run(row.is_enabled?0:1,pid,sid); return null; },
   toggle_project_command:  (b) => { const pid=num(b.projectId??b.project_id), cid=num(b.commandId??b.command_id); const row=db.query("SELECT is_enabled FROM project_commands WHERE project_id=? AND command_id=?").get(pid,cid) as {is_enabled:number}|null; if(row) db.prepare("UPDATE project_commands SET is_enabled=? WHERE project_id=? AND command_id=?").run(row.is_enabled?0:1,pid,cid); return null; },
   toggle_project_subagent: (b) => { const pid=num(b.projectId??b.project_id), sid=num(b.subagentId??b.subagent_id); const row=db.query("SELECT is_enabled FROM project_subagents WHERE project_id=? AND subagent_id=?").get(pid,sid) as {is_enabled:number}|null; if(row) db.prepare("UPDATE project_subagents SET is_enabled=? WHERE project_id=? AND subagent_id=?").run(row.is_enabled?0:1,pid,sid); return null; },
@@ -393,9 +409,10 @@ const ROUTES: Record<string, Handler> = {
   save_project_mappings: (b) => cloudSync.saveProjectMappings({ mappings: (b.mappings ?? []) as unknown[] }),
   push_sync:             () => cloudSync.pushSync(),
   pull_sync:             () => cloudSync.pullSync(),
-  sync_project_config:   (b) => null,
-  sync_global_config:    () => null,
-  sync_spinner_verbs:    () => null,
+  sync_project_config:   (b) => projectSync.syncProjectConfig({ projectId: num(b.projectId ?? b.project_id) }),
+  sync_global_config:    () => { globalSync.syncGlobalConfig(); return null; },
+  sync_spinner_verbs:    () => { statusline.syncSpinnerVerbs(); return null; },
+  read_current_spinner_verbs_config: () => statusline.readCurrentSpinnerVerbsConfig(),
 
   // ── Debug extras ──────────────────────────────────────────────────────────
   disable_debug_mode: () => null,
@@ -759,6 +776,9 @@ const server = serve({
       // Check if handler threw a 501 stub
       if ((err as { status?: number }).status === 501) {
         return notImplemented();
+      }
+      if ((err as { status?: number }).status === 400) {
+        return errorResponse(msg, 400);
       }
       console.error(`[CCTM] Error in ${commandName}:`, err);
       return errorResponse(msg, 500);
