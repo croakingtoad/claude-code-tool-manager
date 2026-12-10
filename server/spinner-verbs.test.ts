@@ -4,11 +4,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 // server/db.ts opens ~/.claude/cctm-app.db at import time. Bun's os.homedir()
-// ignores a HOME set at runtime, so point CCTM_DB_PATH (and HOME) at a
-// throwaway dir before importing; the real ~/.claude DB is never opened.
+// ignores a HOME set at runtime, so CCTM_DB_PATH must point at a throwaway DB
+// before importing; the real ~/.claude DB is never opened. Under `bun test`,
+// server/test-preload.ts sets it to the DB shared by every test file.
 const home = mkdtempSync(join(tmpdir(), "cctm-spinner-"));
 process.env.HOME = home;
-process.env.CCTM_DB_PATH = join(home, "cctm-app.db");
+process.env.CCTM_DB_PATH ??= join(home, "cctm-app.db");
+const testDbPath = process.env.CCTM_DB_PATH;
 
 let sv: typeof import("./handlers/statusline");
 let db: typeof import("./db").default;
@@ -29,15 +31,14 @@ function expect400(fn: () => unknown) {
 
 beforeAll(async () => {
   const dbModule = await import("./db");
-  if (!dbModule.DB_PATH.startsWith(home)) throw new Error(`refusing to test against ${dbModule.DB_PATH}`);
+  if (dbModule.DB_PATH !== testDbPath || !testDbPath.startsWith(tmpdir())) throw new Error(`refusing to test against ${dbModule.DB_PATH}`);
   db = dbModule.default;
+  db.prepare("DELETE FROM spinner_verbs").run(); // the DB is shared; earlier test files may leave rows
   sv = await import("./handlers/statusline");
 });
 
-afterAll(() => {
-  db.close();
-  rmSync(home, { recursive: true, force: true });
-});
+// Do not close db: it is the one handle every test file in this run shares.
+afterAll(() => rmSync(home, { recursive: true, force: true }));
 
 describe("createSpinnerVerb", () => {
   test.each(["", "   "])("rejects %p with status 400 and inserts nothing", (verb) => {
