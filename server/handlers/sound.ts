@@ -1,9 +1,10 @@
 /**
  * Sounds — lists system sounds and manages custom sounds in ~/.claude/sounds/.
  */
-import { join } from "node:path";
+import { join, extname } from "node:path";
 import { homedir } from "node:os";
 import { existsSync, readdirSync, writeFileSync, unlinkSync, mkdirSync, statSync } from "node:fs";
+import { assertSafeName, containedPath } from "./safe_name.ts";
 
 const SOUNDS_DIR = join(homedir(), ".claude", "sounds");
 const AUDIO_EXTENSIONS = [".wav", ".mp3", ".ogg", ".flac", ".aiff", ".m4a"];
@@ -68,10 +69,13 @@ export function getSoundsDirectory() {
 }
 
 export function uploadCustomSound(args: { name: string; data: number[] }) {
+  const ext = extname(assertSafeName(args.name)).toLowerCase();
+  if (ext && !AUDIO_EXTENSIONS.includes(ext)) {
+    throw Object.assign(new Error(`Unsupported audio format: ${args.name}`), { status: 400 });
+  }
+  const filename = ext ? args.name : args.name + ".wav";
+  const filePath = containedPath(SOUNDS_DIR, filename);
   mkdirSync(SOUNDS_DIR, { recursive: true });
-  const ext = args.name.includes(".") ? "" : ".wav";
-  const filename = args.name + ext;
-  const filePath = join(SOUNDS_DIR, filename);
   writeFileSync(filePath, Buffer.from(args.data));
   return {
     name: args.name,
@@ -82,6 +86,7 @@ export function uploadCustomSound(args: { name: string; data: number[] }) {
 }
 
 export function deleteCustomSound(args: { name: string }) {
+  assertSafeName(args.name);
   if (!existsSync(SOUNDS_DIR)) return;
   const files = readdirSync(SOUNDS_DIR).filter((f) => f.startsWith(args.name));
   for (const f of files) {

@@ -6,6 +6,7 @@ import { parseJsonArray, now } from "../utils.ts";
 import { join } from "node:path";
 import { homedir } from "node:os";
 import { existsSync, readFileSync, writeFileSync, unlinkSync, mkdirSync, readdirSync, rmSync } from "node:fs";
+import { assertSafeName, containedPath, isInside } from "./safe_name.ts";
 
 const SKILLS_DIR = join(homedir(), ".claude", "skills");
 
@@ -35,7 +36,7 @@ function rowToSkill(row: Record<string, unknown>) {
 }
 
 function writeSkillFile(name: string, content: string): string {
-  const skillDir = join(SKILLS_DIR, name);
+  const skillDir = containedPath(SKILLS_DIR, name);
   mkdirSync(skillDir, { recursive: true });
   const filePath = join(skillDir, "SKILL.md");
   writeFileSync(filePath, content, "utf-8");
@@ -101,7 +102,7 @@ export function createSkill(args: {
   once?: boolean | null;
   effort?: string | null;
 }) {
-  const filePath = writeSkillFile(args.name, args.content);
+  const filePath = writeSkillFile(assertSafeName(args.name), args.content);
   const result = db.prepare(`
     INSERT INTO skills (name, description, content, allowed_tools, model, disable_model_invocation, tags,
                         source, source_path, context, agent, hooks, paths, shell, once, effort)
@@ -146,7 +147,7 @@ export function updateSkill(args: {
   const existing = db.query("SELECT * FROM skills WHERE id=?").get(args.id) as Row;
   if (!existing) throw new Error(`Skill id=${args.id} not found`);
 
-  const newName = args.name ?? existing.name as string;
+  const newName = args.name != null ? assertSafeName(args.name) : existing.name as string;
   const newContent = args.content ?? existing.content as string;
   const filePath = writeSkillFile(newName, newContent);
 
@@ -178,7 +179,8 @@ export function updateSkill(args: {
 
 export function deleteSkill(args: { id: number }) {
   const row = db.query("SELECT name, source_path FROM skills WHERE id=?").get(args.id) as { name: string; source_path: string | null } | null;
-  if (row?.name) {
+  // Old rows may hold an unsafe name: skip the rm rather than touch anything outside SKILLS_DIR.
+  if (row?.name && isInside(SKILLS_DIR, row.name)) {
     const skillDir = join(SKILLS_DIR, row.name);
     if (existsSync(skillDir)) {
       try { rmSync(skillDir, { recursive: true, force: true }); } catch { /* ignore */ }
