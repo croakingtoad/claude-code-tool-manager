@@ -12,7 +12,7 @@ const tmp = mkdtempSync(join(tmpdir(), "cctm-settings-sync-"));
 const HOME = join(tmp, "home");
 mkdirSync(join(HOME, ".claude"), { recursive: true });
 process.env.HOME = HOME;
-process.env.CCTM_DB_PATH = join(tmp, "test.db");
+process.env.CCTM_DB_PATH ??= join(tmp, "test.db"); // set by server/test-preload.ts under bun test
 
 const { default: db } = await import("../db.ts");
 const statusline = await import("../handlers/statusline.ts");
