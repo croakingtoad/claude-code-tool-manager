@@ -6,9 +6,10 @@ import { parseJsonArray, now } from "../utils.ts";
 import { join } from "node:path";
 import { homedir } from "node:os";
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
+import { readSettingsFileStrict } from "./claude_settings";
 
 const CLAUDE_DIR = join(homedir(), ".claude");
-const SETTINGS_PATH = join(CLAUDE_DIR, "settings.json");
+export const SETTINGS_PATH = join(CLAUDE_DIR, "settings.json");
 
 function rowToHook(row: Record<string, unknown>) {
   return {
@@ -37,16 +38,19 @@ function rowToHook(row: Record<string, unknown>) {
   };
 }
 
+/**
+ * Write the enabled global hooks into ~/.claude/settings.json. Throws, without
+ * touching the file, when it holds invalid JSON or a non-object (MAINT-216).
+ * Callers run it inside the same db.transaction() as their DB change, so a
+ * refusal or write error rolls the DB change back.
+ */
 function syncGlobalHooks() {
   const hooks = (db.query(`
     SELECT h.* FROM global_hooks gh JOIN hooks h ON gh.hook_id = h.id WHERE gh.is_enabled = 1
   `).all() as Record<string, unknown>[]).map(rowToHook);
 
-  // Read existing settings, inject hooks block, write back
-  let settings: Record<string, unknown> = {};
-  if (existsSync(SETTINGS_PATH)) {
-    try { settings = JSON.parse(readFileSync(SETTINGS_PATH, "utf-8")); } catch { /* ignore */ }
-  }
+  // Read existing settings (missing or empty file means {}), inject hooks block, write back
+  const settings = readSettingsFileStrict(SETTINGS_PATH);
 
   if (hooks.length === 0) {
     delete settings.hooks;
@@ -165,6 +169,10 @@ export function createHookFromTemplate(args: { templateId: number; name?: string
 }
 
 export function updateHook(args: { id: number } & Partial<Parameters<typeof createHook>[0]>) {
+  return db.transaction(() => updateHookTx(args))();
+}
+
+function updateHookTx(args: { id: number } & Partial<Parameters<typeof createHook>[0]>) {
   const existing = db.query("SELECT * FROM hooks WHERE id=?").get(args.id) as Row;
   if (!existing) throw new Error(`Hook id=${args.id} not found`);
 
@@ -205,8 +213,10 @@ export function updateHook(args: { id: number } & Partial<Parameters<typeof crea
 }
 
 export function deleteHook(args: { id: number }) {
-  db.prepare("DELETE FROM hooks WHERE id=?").run(args.id);
-  syncGlobalHooks();
+  db.transaction(() => {
+    db.prepare("DELETE FROM hooks WHERE id=?").run(args.id);
+    syncGlobalHooks();
+  })();
 }
 
 export function toggleHookFavorite(args: { id: number }) {
@@ -215,22 +225,30 @@ export function toggleHookFavorite(args: { id: number }) {
 }
 
 export function addGlobalHook(args: { hookId: number }) {
-  db.prepare("INSERT OR IGNORE INTO global_hooks (hook_id) VALUES (?)").run(args.hookId);
-  syncGlobalHooks();
+  db.transaction(() => {
+    db.prepare("INSERT OR IGNORE INTO global_hooks (hook_id) VALUES (?)").run(args.hookId);
+    syncGlobalHooks();
+  })();
 }
 
 export function removeGlobalHook(args: { hookId: number }) {
-  db.prepare("DELETE FROM global_hooks WHERE hook_id=?").run(args.hookId);
-  syncGlobalHooks();
+  db.transaction(() => {
+    db.prepare("DELETE FROM global_hooks WHERE hook_id=?").run(args.hookId);
+    syncGlobalHooks();
+  })();
 }
 
 export function toggleGlobalHookAssignment(args: { hookId: number }) {
-  const row = db.query("SELECT id FROM global_hooks WHERE hook_id=?").get(args.hookId);
-  if (row) {
-    removeGlobalHook(args);
-  } else {
-    addGlobalHook(args);
-  }
+  // The existence check and the add/remove share one transaction; the nested
+  // transaction() calls in add/remove become savepoints.
+  db.transaction(() => {
+    const row = db.query("SELECT id FROM global_hooks WHERE hook_id=?").get(args.hookId);
+    if (row) {
+      removeGlobalHook(args);
+    } else {
+      addGlobalHook(args);
+    }
+  })();
 }
 
 export function getGlobalHooks() {
