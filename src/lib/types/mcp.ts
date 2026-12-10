@@ -1,5 +1,5 @@
 export type McpType = 'stdio' | 'sse' | 'http';
-export type McpSource = 'manual' | 'auto-detected' | 'imported' | 'system' | 'claude_json';
+export type McpSource = 'manual' | 'auto-detected' | 'imported' | 'system' | 'claude_json' | 'self';
 
 export interface Mcp {
 	id: number;
