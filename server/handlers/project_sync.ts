@@ -109,21 +109,54 @@ function backupAndWrite(path: string, data: Json): void {
   renameSync(tmp, path);
 }
 
-/** Merge a project's MCPs into ~/.claude.json under projects[<path>]. */
-export function writeProjectToClaudeJson(claudeJsonPath: string, projectPath: string, mcps: ProjectMcpRow[]): void {
-  const claudeJson = readJsonObject(claudeJsonPath, "Claude config");
+/**
+ * New mcpServers object: keep the order and every entry CCTM did not write, update
+ * the wanted ones in place, drop names CCTM wrote earlier that are no longer wanted,
+ * append new ones. Throws when the existing value is not an object.
+ */
+function mergeServers(current: unknown, where: string, managed: Set<string>, wanted: Map<string, Json>): Json {
+  if (current !== undefined && (!current || typeof current !== "object" || Array.isArray(current))) {
+    throw new Error(`mcpServers in ${where} is not an object. Refusing to overwrite it.`);
+  }
+  const after: Json = {};
+  for (const [name, value] of Object.entries((current ?? {}) as Json)) {
+    if (wanted.has(name)) after[name] = wanted.get(name);
+    else if (!managed.has(name)) after[name] = value;
+  }
+  for (const [name, entry] of wanted) if (!(name in after)) after[name] = entry;
+  return after;
+}
 
+/**
+ * Merge a project's MCPs into ~/.claude.json under projects[<path>]. `managed` holds the
+ * names an earlier sync wrote there: only those may be removed. Returns the names now written.
+ */
+export function writeProjectToClaudeJson(
+  claudeJsonPath: string,
+  projectPath: string,
+  mcps: ProjectMcpRow[],
+  managed: Set<string> = new Set(),
+): string[] {
+  const wanted = new Map<string, Json>();
+  const disabled = new Set<string>();
+  for (const m of mcps) {
+    const entry = mcpServerEntry(m);
+    if (!entry) continue;
+    wanted.set(m.name, entry);
+    if (!m.isEnabled) disabled.add(m.name);
+  }
+
+  const claudeJson = readJsonObject(claudeJsonPath, "Claude config");
   const projects =
     claudeJson.projects && typeof claudeJson.projects === "object" && !Array.isArray(claudeJson.projects)
       ? (claudeJson.projects as Json)
       : {};
-  claudeJson.projects = projects;
-
   const normalized = projectPath.replace(/\\/g, "/");
   let key: string;
   if (projectPath in projects) key = projectPath;
   else if (normalized in projects) key = normalized;
   else {
+    if (wanted.size === 0) return []; // nothing to add, and nothing of ours can be there
     key = normalized;
     projects[key] = {
       allowedTools: [],
@@ -139,45 +172,62 @@ export function writeProjectToClaudeJson(claudeJsonPath: string, projectPath: st
       exampleFiles: [],
     };
   }
+  claudeJson.projects = projects;
   const project = projects[key] as Json;
+  const before = JSON.stringify(project);
 
-  const servers: Json = {};
-  const disabled: string[] = [];
-  for (const m of mcps) {
-    const entry = mcpServerEntry(m);
-    if (!entry) continue;
-    servers[m.name] = entry;
-    if (!m.isEnabled) disabled.push(m.name);
-  }
+  const servers = mergeServers(project.mcpServers, `${claudeJsonPath} (project ${key})`, managed, wanted);
+  if (project.mcpServers !== undefined || Object.keys(servers).length > 0) project.mcpServers = servers;
 
-  // Only replace mcpServers when the DB has servers: preserves externally managed configs.
-  if (Object.keys(servers).length > 0) {
-    project.mcpServers = servers;
-    // Keep names disabled outside this app, drop managed names that are now enabled.
-    const prior = Array.isArray(project.disabledMcpServers) ? (project.disabledMcpServers as unknown[]) : [];
-    const external = prior.filter((n): n is string => typeof n === "string" && !(n in servers));
-    project.disabledMcpServers = [...external, ...disabled];
-  }
+  // Names disabled outside CCTM stay; CCTM's own names follow their current state.
+  const prior = Array.isArray(project.disabledMcpServers) ? (project.disabledMcpServers as unknown[]) : [];
+  const ours = (n: unknown) => typeof n === "string" && (managed.has(n) || wanted.has(n));
+  const nextDisabled = prior.filter((n) => !ours(n) || disabled.has(n as string));
+  for (const n of disabled) if (!nextDisabled.includes(n)) nextDisabled.push(n);
+  if (project.disabledMcpServers !== undefined || nextDisabled.length > 0) project.disabledMcpServers = nextDisabled;
 
-  backupAndWrite(claudeJsonPath, claudeJson);
+  if (JSON.stringify(project) !== before) backupAndWrite(claudeJsonPath, claudeJson);
+  return [...wanted.keys()];
 }
 
-/** Merge a project's enabled MCPs into <project>/.mcp.json. */
-export function writeProjectMcpJson(projectPath: string, mcps: ProjectMcpRow[]): void {
+/**
+ * Merge a project's enabled MCPs into <project>/.mcp.json. `managed` holds the names an
+ * earlier sync wrote there: only those may be removed. Returns the names now written.
+ */
+export function writeProjectMcpJson(projectPath: string, mcps: ProjectMcpRow[], managed: Set<string> = new Set()): string[] {
   const path = join(projectPath, ".mcp.json");
-  const servers: Json = {};
+  const wanted = new Map<string, Json>();
   for (const m of mcps) {
     if (!m.isEnabled) continue;
     const entry = mcpServerEntry(m);
-    if (entry) servers[m.name] = entry;
+    if (entry) wanted.set(m.name, entry);
   }
-  // Nothing managed to write: leave the file (or its absence) alone.
-  if (Object.keys(servers).length === 0) return;
+  const exists = existsSync(path);
+  if (!exists && wanted.size === 0) return []; // leave the file's absence alone
 
-  const existing = readJsonObject(path, ".mcp.json");
-  existing.mcpServers = servers;
-  backupAndWrite(path, existing);
+  const config = readJsonObject(path, ".mcp.json");
+  const servers = mergeServers(config.mcpServers, path, managed, wanted);
+  const changed = JSON.stringify(config.mcpServers ?? {}) !== JSON.stringify(servers);
+  if (exists && !changed) return [...wanted.keys()];
+  if (config.mcpServers !== undefined || Object.keys(servers).length > 0) config.mcpServers = servers;
+  backupAndWrite(path, config);
+  return [...wanted.keys()];
 }
+
+type SyncedFile = "claude_json" | "mcp_json";
+
+function writtenNames(projectId: number, file: SyncedFile): Set<string> {
+  const rows = db.query("SELECT name FROM project_mcp_written WHERE project_id=? AND file=?").all(projectId, file) as {
+    name: string;
+  }[];
+  return new Set(rows.map((r) => r.name));
+}
+
+const recordWritten = db.transaction((projectId: number, file: SyncedFile, names: string[]) => {
+  db.prepare("DELETE FROM project_mcp_written WHERE project_id=? AND file=?").run(projectId, file);
+  const ins = db.prepare("INSERT OR IGNORE INTO project_mcp_written (project_id, file, name) VALUES (?, ?, ?)");
+  for (const n of names) ins.run(projectId, file, n);
+});
 
 export function syncProjectConfig(args: { projectId: number }): null {
   const { projectId } = args;
@@ -211,7 +261,9 @@ export function syncProjectConfig(args: { projectId: number }): null {
   // Check .mcp.json parses before touching ~/.claude.json, so a bad file fails the sync whole.
   readJsonObject(join(projectPath, ".mcp.json"), ".mcp.json");
   // HOME per call: Bun's os.homedir() ignores later changes to process.env.HOME.
-  writeProjectToClaudeJson(join(process.env.HOME || homedir(), ".claude.json"), projectPath, mcps);
-  writeProjectMcpJson(projectPath, mcps);
+  const claudeJsonPath = join(process.env.HOME || homedir(), ".claude.json");
+  recordWritten(projectId, "claude_json",
+    writeProjectToClaudeJson(claudeJsonPath, projectPath, mcps, writtenNames(projectId, "claude_json")));
+  recordWritten(projectId, "mcp_json", writeProjectMcpJson(projectPath, mcps, writtenNames(projectId, "mcp_json")));
   return null;
 }
