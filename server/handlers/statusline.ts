@@ -226,19 +226,27 @@ export function getAllSpinnerVerbs() {
   };
 }
 
+function requireVerb(verb: string | undefined): string {
+  const trimmed = (verb ?? "").trim();
+  if (!trimmed) throw Object.assign(new Error("Spinner verb must not be empty"), { status: 400 });
+  return trimmed;
+}
+
 export function createSpinnerVerb(args: { verb: string; isEnabled?: boolean }) {
+  const verb = requireVerb(args.verb);
   const count = (db.query("SELECT COUNT(*) as c FROM spinner_verbs").get() as { c: number }).c;
   const result = db.prepare("INSERT INTO spinner_verbs (verb, is_enabled, display_order) VALUES (?, ?, ?)").run(
-    args.verb, args.isEnabled !== false ? 1 : 0, count
+    verb, args.isEnabled !== false ? 1 : 0, count
   );
   return db.query("SELECT * FROM spinner_verbs WHERE id=?").get(result.lastInsertRowid as number);
 }
 
-export function updateSpinnerVerb(args: { id: number; verb?: string; isEnabled?: boolean }) {
+export function updateSpinnerVerb(args: { id: number; verb?: string | null; isEnabled?: boolean }) {
+  const verb = args.verb == null ? undefined : requireVerb(args.verb);
   const existing = db.query("SELECT * FROM spinner_verbs WHERE id=?").get(args.id) as Record<string, unknown>;
   if (!existing) throw new Error(`SpinnerVerb id=${args.id} not found`);
   db.prepare("UPDATE spinner_verbs SET verb=?, is_enabled=?, updated_at=? WHERE id=?").run(
-    args.verb ?? existing.verb,
+    verb ?? existing.verb,
     "isEnabled" in args ? (args.isEnabled ? 1 : 0) : existing.is_enabled,
     now(),
     args.id,

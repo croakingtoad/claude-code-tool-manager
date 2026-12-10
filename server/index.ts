@@ -777,6 +777,9 @@ const server = serve({
       if ((err as { status?: number }).status === 501) {
         return notImplemented();
       }
+      if ((err as { status?: number }).status === 400) {
+        return errorResponse(msg, 400);
+      }
       console.error(`[CCTM] Error in ${commandName}:`, err);
       return errorResponse(msg, 500);
     }
