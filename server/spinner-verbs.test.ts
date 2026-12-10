@@ -73,4 +73,25 @@ describe("updateSpinnerVerb", () => {
     expect(updated.verb).toBe("Ruminating");
     expect(updated.is_enabled).toBe(0);
   });
+
+  test("keeps the verb enabled when isEnabled is omitted or undefined (MAINT-198)", () => {
+    const row = sv.createSpinnerVerb({ verb: "Brooding" }) as { id: number; is_enabled: number };
+    expect(row.is_enabled).toBe(1);
+    let updated = sv.updateSpinnerVerb({ id: row.id, verb: "Renamed" }) as { verb: string; is_enabled: number };
+    expect(updated.verb).toBe("Renamed");
+    expect(updated.is_enabled).toBe(1);
+    updated = sv.updateSpinnerVerb({ id: row.id, verb: "Renamed2", isEnabled: undefined }) as { verb: string; is_enabled: number };
+    expect(updated.verb).toBe("Renamed2");
+    expect(updated.is_enabled).toBe(1);
+  });
+
+  test("isEnabled false disables and true re-enables (MAINT-198)", () => {
+    const row = sv.createSpinnerVerb({ verb: "Daydreaming" }) as { id: number };
+    let updated = sv.updateSpinnerVerb({ id: row.id, isEnabled: false }) as { is_enabled: number };
+    expect(updated.is_enabled).toBe(0);
+    updated = sv.updateSpinnerVerb({ id: row.id, verb: "Still off" }) as { is_enabled: number };
+    expect(updated.is_enabled).toBe(0);
+    updated = sv.updateSpinnerVerb({ id: row.id, isEnabled: true }) as { is_enabled: number };
+    expect(updated.is_enabled).toBe(1);
+  });
 });
