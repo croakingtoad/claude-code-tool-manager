@@ -1,6 +1,13 @@
 #!/bin/sh
 # Pre-push hook: run frontend tests before pushing
 
+echo "Syncing SvelteKit (generates .svelte-kit/tsconfig.json)..."
+if ! npx svelte-kit sync; then
+    echo ""
+    echo "❌ svelte-kit sync failed. Push aborted."
+    exit 1
+fi
+
 echo "Running frontend tests..."
 npm run test:run 2>&1
 TEST_EXIT=$?
