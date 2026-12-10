@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { homedir } from "node:os";
 import { existsSync, readFileSync, writeFileSync, readdirSync, mkdirSync } from "node:fs";
 import db from "../db.ts";
+import { readSettingsFileStrict } from "./claude_settings.ts";
 
 const HOME = homedir();
 const CLAUDE_DIR = join(HOME, ".claude");
@@ -314,10 +315,7 @@ export function setPermissionRules(args: { projectPath?: string | null; allow: s
     ? join(args.projectPath, ".claude", "settings.json")
     : join(CLAUDE_DIR, "settings.json");
 
-  let settings: Record<string, unknown> = {};
-  if (existsSync(settingsPath)) {
-    try { settings = JSON.parse(readFileSync(settingsPath, "utf-8")); } catch { /* ignore */ }
-  }
+  const settings = readSettingsFileStrict(settingsPath);
   const existing = (settings.permissions ?? {}) as Record<string, unknown>;
   settings.permissions = { ...existing, allow: args.allow, deny: args.deny };
   const dir = settingsPath.replace(/\/[^/]+$/, "");

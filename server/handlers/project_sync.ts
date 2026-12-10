@@ -113,15 +113,31 @@ function backupAndWrite(path: string, data: Json): void {
  * New mcpServers object: keep the order and every entry CCTM did not write, update
  * the wanted ones in place, drop names CCTM wrote earlier that are no longer wanted,
  * append new ones. Throws when the existing value is not an object.
+ * `saved` holds the user's own entries CCTM replaced: a user entry about to be replaced is
+ * added to it, and a name CCTM lets go of gets its saved entry back instead of being dropped,
+ * also when the user removed that name from the file by hand. A restored name leaves `saved`.
  */
-function mergeServers(current: unknown, where: string, managed: Set<string>, wanted: Map<string, Json>): Json {
+function mergeServers(
+  current: unknown, where: string, managed: Set<string>, wanted: Map<string, Json>, saved: Map<string, unknown>,
+): Json {
   if (current !== undefined && (!current || typeof current !== "object" || Array.isArray(current))) {
     throw new Error(`mcpServers in ${where} is not an object. Refusing to overwrite it.`);
   }
   const after: Json = {};
   for (const [name, value] of Object.entries((current ?? {}) as Json)) {
-    if (wanted.has(name)) after[name] = wanted.get(name);
-    else if (!managed.has(name)) after[name] = value;
+    if (wanted.has(name)) {
+      if (!managed.has(name)) saved.set(name, value);
+      after[name] = wanted.get(name);
+    } else if (!managed.has(name)) after[name] = value;
+    else if (saved.has(name)) {
+      after[name] = saved.get(name);
+      saved.delete(name);
+    }
+  }
+  for (const [name, value] of saved) {
+    if (wanted.has(name) || name in after) continue;
+    after[name] = value;
+    saved.delete(name);
   }
   for (const [name, entry] of wanted) if (!(name in after)) after[name] = entry;
   return after;
@@ -130,12 +146,17 @@ function mergeServers(current: unknown, where: string, managed: Set<string>, wan
 /**
  * Merge a project's MCPs into ~/.claude.json under projects[<path>]. `managed` holds the
  * names an earlier sync wrote there: only those may be removed. Returns the names now written.
+ * `saved`: see mergeServers. `savedDisabled` holds the names the user had disabled when CCTM
+ * took them over: a newly taken-over disabled name is added to it, and a name CCTM lets go of
+ * is put back in disabledMcpServers when it is in it.
  */
 export function writeProjectToClaudeJson(
   claudeJsonPath: string,
   projectPath: string,
   mcps: ProjectMcpRow[],
   managed: Set<string> = new Set(),
+  saved: Map<string, unknown> = new Map(),
+  savedDisabled: Set<string> = new Set(),
 ): string[] {
   const wanted = new Map<string, Json>();
   const disabled = new Set<string>();
@@ -176,14 +197,19 @@ export function writeProjectToClaudeJson(
   const project = projects[key] as Json;
   const before = JSON.stringify(project);
 
-  const servers = mergeServers(project.mcpServers, `${claudeJsonPath} (project ${key})`, managed, wanted);
+  const servers = mergeServers(project.mcpServers, `${claudeJsonPath} (project ${key})`, managed, wanted, saved);
   if (project.mcpServers !== undefined || Object.keys(servers).length > 0) project.mcpServers = servers;
 
   // Names disabled outside CCTM stay; CCTM's own names follow their current state.
+  // A name the user disabled is remembered when CCTM takes it over and disabled again when CCTM lets go of it.
   const prior = Array.isArray(project.disabledMcpServers) ? (project.disabledMcpServers as unknown[]) : [];
+  for (const n of wanted.keys()) if (!managed.has(n) && prior.includes(n)) savedDisabled.add(n);
   const ours = (n: unknown) => typeof n === "string" && (managed.has(n) || wanted.has(n));
   const nextDisabled = prior.filter((n) => !ours(n) || disabled.has(n as string));
   for (const n of disabled) if (!nextDisabled.includes(n)) nextDisabled.push(n);
+  for (const n of managed) {
+    if (!wanted.has(n) && savedDisabled.has(n) && !nextDisabled.includes(n)) nextDisabled.push(n);
+  }
   if (project.disabledMcpServers !== undefined || nextDisabled.length > 0) project.disabledMcpServers = nextDisabled;
 
   if (JSON.stringify(project) !== before) backupAndWrite(claudeJsonPath, claudeJson);
@@ -193,8 +219,11 @@ export function writeProjectToClaudeJson(
 /**
  * Merge a project's enabled MCPs into <project>/.mcp.json. `managed` holds the names an
  * earlier sync wrote there: only those may be removed. Returns the names now written.
+ * `saved`: see mergeServers.
  */
-export function writeProjectMcpJson(projectPath: string, mcps: ProjectMcpRow[], managed: Set<string> = new Set()): string[] {
+export function writeProjectMcpJson(
+  projectPath: string, mcps: ProjectMcpRow[], managed: Set<string> = new Set(), saved: Map<string, unknown> = new Map(),
+): string[] {
   const path = join(projectPath, ".mcp.json");
   const wanted = new Map<string, Json>();
   for (const m of mcps) {
@@ -206,7 +235,7 @@ export function writeProjectMcpJson(projectPath: string, mcps: ProjectMcpRow[], 
   if (!exists && wanted.size === 0) return []; // leave the file's absence alone
 
   const config = readJsonObject(path, ".mcp.json");
-  const servers = mergeServers(config.mcpServers, path, managed, wanted);
+  const servers = mergeServers(config.mcpServers, path, managed, wanted, saved);
   const changed = JSON.stringify(config.mcpServers ?? {}) !== JSON.stringify(servers);
   if (exists && !changed) return [...wanted.keys()];
   if (config.mcpServers !== undefined || Object.keys(servers).length > 0) config.mcpServers = servers;
@@ -223,10 +252,46 @@ function writtenNames(projectId: number, file: SyncedFile): Set<string> {
   return new Set(rows.map((r) => r.name));
 }
 
-const recordWritten = db.transaction((projectId: number, file: SyncedFile, names: string[]) => {
+/** The user's own entries CCTM replaced in this file, by name. Values may hold secrets: never log them. */
+function savedEntries(projectId: number, file: SyncedFile): Map<string, unknown> {
+  const rows = db.query("SELECT name, value FROM project_mcp_saved WHERE project_id=? AND file=?").all(projectId, file) as {
+    name: string;
+    value: string;
+  }[];
+  return new Map(rows.map((r) => [r.name, JSON.parse(r.value)]));
+}
+
+/**
+ * Record the names now written. `saved` is what the write left in it: entries CCTM still replaces
+ * and entries it could not restore (no file to write). A saved entry is dropped only once restored.
+ */
+const recordWritten = db.transaction((projectId: number, file: SyncedFile, names: string[], saved: Map<string, unknown>) => {
   db.prepare("DELETE FROM project_mcp_written WHERE project_id=? AND file=?").run(projectId, file);
   const ins = db.prepare("INSERT OR IGNORE INTO project_mcp_written (project_id, file, name) VALUES (?, ?, ?)");
   for (const n of names) ins.run(projectId, file, n);
+  db.prepare("DELETE FROM project_mcp_saved WHERE project_id=? AND file=?").run(projectId, file);
+  const keep = db.prepare("INSERT OR REPLACE INTO project_mcp_saved (project_id, file, name, value) VALUES (?, ?, ?, ?)");
+  for (const [n, value] of saved) keep.run(projectId, file, n, JSON.stringify(value));
+});
+
+function syncFile(projectId: number, file: SyncedFile, write: (managed: Set<string>, saved: Map<string, unknown>) => string[]) {
+  const saved = savedEntries(projectId, file);
+  recordWritten(projectId, file, write(writtenNames(projectId, file), saved), saved);
+}
+
+/** Names the user had disabled in ~/.claude.json when CCTM took them over. */
+function savedDisabledNames(projectId: number): Set<string> {
+  const rows = db.query("SELECT name FROM project_mcp_saved_disabled WHERE project_id=?").all(projectId) as {
+    name: string;
+  }[];
+  return new Set(rows.map((r) => r.name));
+}
+
+/** Keep a saved disabled name only while CCTM still writes that name to ~/.claude.json. */
+const recordSavedDisabled = db.transaction((projectId: number, names: string[], savedDisabled: Set<string>) => {
+  db.prepare("DELETE FROM project_mcp_saved_disabled WHERE project_id=?").run(projectId);
+  const keep = db.prepare("INSERT OR IGNORE INTO project_mcp_saved_disabled (project_id, name) VALUES (?, ?)");
+  for (const n of names) if (savedDisabled.has(n)) keep.run(projectId, n);
 });
 
 export function syncProjectConfig(args: { projectId: number }): null {
@@ -262,8 +327,12 @@ export function syncProjectConfig(args: { projectId: number }): null {
   readJsonObject(join(projectPath, ".mcp.json"), ".mcp.json");
   // HOME per call: Bun's os.homedir() ignores later changes to process.env.HOME.
   const claudeJsonPath = join(process.env.HOME || homedir(), ".claude.json");
-  recordWritten(projectId, "claude_json",
-    writeProjectToClaudeJson(claudeJsonPath, projectPath, mcps, writtenNames(projectId, "claude_json")));
-  recordWritten(projectId, "mcp_json", writeProjectMcpJson(projectPath, mcps, writtenNames(projectId, "mcp_json")));
+  const savedDisabled = savedDisabledNames(projectId);
+  syncFile(projectId, "claude_json", (managed, saved) => {
+    const names = writeProjectToClaudeJson(claudeJsonPath, projectPath, mcps, managed, saved, savedDisabled);
+    recordSavedDisabled(projectId, names, savedDisabled);
+    return names;
+  });
+  syncFile(projectId, "mcp_json", (managed, saved) => writeProjectMcpJson(projectPath, mcps, managed, saved));
   return null;
 }

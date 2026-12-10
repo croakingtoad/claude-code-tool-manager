@@ -12,7 +12,7 @@ const HOME = join(tmp, "home");
 mkdirSync(HOME, { recursive: true });
 process.env.HOME = HOME;
 delete process.env.XDG_CONFIG_HOME;
-process.env.CCTM_DB_PATH = join(tmp, "test.db");
+process.env.CCTM_DB_PATH ??= join(tmp, "test.db"); // set by server/test-preload.ts under bun test
 
 const { default: db } = await import("../db.ts");
 const mcp = await import("../handlers/mcp.ts");

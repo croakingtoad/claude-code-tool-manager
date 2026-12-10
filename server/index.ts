@@ -211,8 +211,8 @@ const ROUTES: Record<string, Handler> = {
 
   // ── Spinner Verbs ─────────────────────────────────────────────────────────
   get_all_spinner_verbs: () => statusline.getAllSpinnerVerbs().verbs,
-  create_spinner_verb: (b) => statusline.createSpinnerVerb({ verb: str(b.verb) ?? "", isEnabled: b.isEnabled as boolean }),
-  update_spinner_verb: (b) => statusline.updateSpinnerVerb({ id: num(b.id), verb: str(b.verb), isEnabled: b.isEnabled as boolean }),
+  create_spinner_verb: (b) => statusline.createSpinnerVerb({ verb: str(b.verb) ?? "", isEnabled: b.isEnabled as boolean | null }),
+  update_spinner_verb: (b) => statusline.updateSpinnerVerb({ id: num(b.id), verb: str(b.verb), isEnabled: b.isEnabled as boolean | null }),
   delete_spinner_verb: (b) => { statusline.deleteSpinnerVerb({ id: num(b.id) }); return null; },
   reorder_spinner_verbs: (b) => { statusline.reorderSpinnerVerbs({ ids: b.ids as number[] }); return null; },
   set_spinner_verb_mode: (b) => { statusline.setSpinnerVerbMode({ mode: str(b.mode) ?? "append" }); return null; },
@@ -297,28 +297,7 @@ const ROUTES: Record<string, Handler> = {
   seed_permission_templates: () => null,
 
   // ── Permission rules (read/write ~/.claude/settings.json permissions) ─────
-  add_permission_rule: (b) => {
-    const { readFileSync, writeFileSync, existsSync, mkdirSync } = require("node:fs");
-    const { join } = require("node:path");
-    const { homedir } = require("node:os");
-    const settingsPath = b.projectPath
-      ? join(String(b.projectPath), ".claude", "settings.json")
-      : join(homedir(), ".claude", "settings.json");
-    let settings: Record<string, unknown> = {};
-    if (existsSync(settingsPath)) {
-      try { settings = JSON.parse(readFileSync(settingsPath, "utf8")); } catch { /**/ }
-    }
-    const perms = (settings.permissions ?? {}) as Record<string, unknown>;
-    const cat = String(b.category ?? "allow");
-    const arr = ((perms[cat] as string[]) ?? []);
-    const rule = String(b.rule ?? "");
-    if (!arr.includes(rule)) arr.push(rule);
-    perms[cat] = arr;
-    settings.permissions = perms;
-    mkdirSync(settingsPath.replace(/\/[^/]+$/, ""), { recursive: true });
-    writeFileSync(settingsPath, JSON.stringify(settings, null, 2) + "\n");
-    return null;
-  },
+  add_permission_rule: (b) => { claudeSettings.addPermissionRule(b); return null; },
   remove_permission_rule: (b) => {
     const { readFileSync, writeFileSync, existsSync, mkdirSync } = require("node:fs");
     const { join } = require("node:path");
@@ -355,41 +334,8 @@ const ROUTES: Record<string, Handler> = {
     writeFileSync(settingsPath, JSON.stringify(settings, null, 2) + "\n");
     return null;
   },
-  set_additional_directories: (b) => {
-    const { readFileSync, writeFileSync, existsSync, mkdirSync } = require("node:fs");
-    const { join } = require("node:path");
-    const { homedir } = require("node:os");
-    const settingsPath = b.projectPath
-      ? join(String(b.projectPath), ".claude", "settings.json")
-      : join(homedir(), ".claude", "settings.json");
-    let settings: Record<string, unknown> = {};
-    if (existsSync(settingsPath)) {
-      try { settings = JSON.parse(readFileSync(settingsPath, "utf8")); } catch { /**/ }
-    }
-    const perms = (settings.permissions ?? {}) as Record<string, unknown>;
-    perms.additionalDirectories = b.directories ?? [];
-    settings.permissions = perms;
-    mkdirSync(settingsPath.replace(/\/[^/]+$/, ""), { recursive: true });
-    writeFileSync(settingsPath, JSON.stringify(settings, null, 2) + "\n");
-    return null;
-  },
-  set_default_mode: (b) => {
-    const { readFileSync, writeFileSync, existsSync, mkdirSync } = require("node:fs");
-    const { join } = require("node:path");
-    const { homedir } = require("node:os");
-    const settingsPath = b.projectPath
-      ? join(String(b.projectPath), ".claude", "settings.json")
-      : join(homedir(), ".claude", "settings.json");
-    let settings: Record<string, unknown> = {};
-    if (existsSync(settingsPath)) {
-      try { settings = JSON.parse(readFileSync(settingsPath, "utf8")); } catch { /**/ }
-    }
-    if (b.mode) settings.defaultMode = String(b.mode);
-    else delete settings.defaultMode;
-    mkdirSync(settingsPath.replace(/\/[^/]+$/, ""), { recursive: true });
-    writeFileSync(settingsPath, JSON.stringify(settings, null, 2) + "\n");
-    return null;
-  },
+  set_additional_directories: (b) => { claudeSettings.setAdditionalDirectories(b); return null; },
+  set_default_mode: (b) => { claudeSettings.setDefaultMode(b); return null; },
 
   // ── Statusline extras ─────────────────────────────────────────────────────
   get_active_statusline: () => (db.query("SELECT * FROM statuslines WHERE is_active=1 LIMIT 1").get() ?? null),
