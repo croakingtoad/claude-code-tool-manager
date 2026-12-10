@@ -22,6 +22,29 @@ export function readClaudeJson(): Record<string, unknown> {
   }
 }
 
+const isPlainObject = (v: unknown): v is Record<string, unknown> =>
+  typeof v === "object" && v !== null && !Array.isArray(v);
+
+/** For writers: throws instead of returning {} so a corrupt file is never overwritten. */
+function readClaudeJsonStrict(): Record<string, unknown> {
+  if (!existsSync(CLAUDE_JSON_PATH)) return {};
+  const text = readFileSync(CLAUDE_JSON_PATH, "utf-8");
+  if (!text.trim()) return {};
+  const refuse = (why: string) =>
+    new Error(`${CLAUDE_JSON_PATH} ${why}; refusing to overwrite it. Fix or remove the file and try again.`);
+  let data: unknown;
+  try {
+    data = JSON.parse(text);
+  } catch (e) {
+    throw refuse(`is not valid JSON (${(e as Error).message})`);
+  }
+  if (!isPlainObject(data)) throw refuse("does not contain a JSON object");
+  if (data.mcpServers !== undefined && !isPlainObject(data.mcpServers)) {
+    throw refuse('has an "mcpServers" value that is not an object');
+  }
+  return data;
+}
+
 export function writeClaudeJson(data: Record<string, unknown>): void {
   writeFileSync(CLAUDE_JSON_PATH, JSON.stringify(data, null, 2) + "\n", "utf-8");
 }
@@ -256,14 +279,14 @@ export function addMcpToClaudeJson(args: {
   mcpName: string;
   mcpConfig: Record<string, unknown>;
 }) {
-  const cj = readClaudeJson();
+  const cj = readClaudeJsonStrict();
   if (!cj.mcpServers) cj.mcpServers = {};
   (cj.mcpServers as Record<string, unknown>)[args.mcpName] = args.mcpConfig;
   writeClaudeJson(cj);
 }
 
 export function removeMcpFromClaudeJson(args: { projectPath: string; mcpName: string }) {
-  const cj = readClaudeJson();
+  const cj = readClaudeJsonStrict();
   if (cj.mcpServers) {
     delete (cj.mcpServers as Record<string, unknown>)[args.mcpName];
   }
@@ -271,7 +294,7 @@ export function removeMcpFromClaudeJson(args: { projectPath: string; mcpName: st
 }
 
 export function toggleMcpInClaudeJson(args: { projectPath: string; mcpName: string; mcpConfig?: Record<string, unknown> }) {
-  const cj = readClaudeJson();
+  const cj = readClaudeJsonStrict();
   if (!cj.mcpServers) cj.mcpServers = {};
   const servers = cj.mcpServers as Record<string, unknown>;
   if (servers[args.mcpName]) {
