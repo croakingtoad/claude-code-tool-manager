@@ -2,15 +2,15 @@ import { test as base, expect } from '@playwright/test';
 import { mockTauriApi, getInvokeCalls, clearInvokeCalls } from './tauri-mock';
 
 /**
- * Extended test fixture with Tauri mocking
+ * Extended test fixture with the web API mocked
  */
 export const test = base.extend({
 	page: async ({ page }, use) => {
-		// Inject Tauri mocks before navigating
+		// Mock /api/* before navigating
 		await mockTauriApi(page);
 
-		// Navigate to the app
-		await page.goto('/', { waitUntil: 'networkidle' });
+		// Navigate to the app; the sidebar checks below are the ready signal
+		await page.goto('/');
 
 		// Wait for the app to be ready - check for sidebar
 		await page.waitForSelector('aside', { timeout: 15000 });
