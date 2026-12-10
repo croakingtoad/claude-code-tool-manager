@@ -1,0 +1,69 @@
+import { describe, test, expect, beforeAll, afterAll } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+// server/db.ts opens ~/.claude/cctm-app.db at import time. Bun's os.homedir()
+// ignores a HOME set at runtime, so point CCTM_DB_PATH (and HOME) at a
+// throwaway dir before importing; the real ~/.claude DB is never opened.
+const home = mkdtempSync(join(tmpdir(), "cctm-spinner-"));
+process.env.HOME = home;
+process.env.CCTM_DB_PATH = join(home, "cctm-app.db");
+
+let sv: typeof import("./handlers/statusline");
+let db: typeof import("./db").default;
+
+const count = () => (db.query("SELECT COUNT(*) AS c FROM spinner_verbs").get() as { c: number }).c;
+
+function expect400(fn: () => unknown) {
+  let err: unknown;
+  try {
+    fn();
+  } catch (e) {
+    err = e;
+  }
+  expect(err).toBeInstanceOf(Error);
+  expect((err as Error).message).toBe("Spinner verb must not be empty");
+  expect((err as { status?: number }).status).toBe(400);
+}
+
+beforeAll(async () => {
+  const dbModule = await import("./db");
+  if (!dbModule.DB_PATH.startsWith(home)) throw new Error(`refusing to test against ${dbModule.DB_PATH}`);
+  db = dbModule.default;
+  sv = await import("./handlers/statusline");
+});
+
+afterAll(() => {
+  db.close();
+  rmSync(home, { recursive: true, force: true });
+});
+
+describe("createSpinnerVerb", () => {
+  test.each(["", "   "])("rejects %p with status 400 and inserts nothing", (verb) => {
+    const before = count();
+    expect400(() => sv.createSpinnerVerb({ verb }));
+    expect(count()).toBe(before);
+  });
+
+  test("stores the verb trimmed", () => {
+    const row = sv.createSpinnerVerb({ verb: " Thinking " }) as { verb: string };
+    expect(row.verb).toBe("Thinking");
+  });
+});
+
+describe("updateSpinnerVerb", () => {
+  test("rejects an empty verb with status 400 and leaves the row unchanged", () => {
+    const row = sv.createSpinnerVerb({ verb: "Pondering" }) as { id: number };
+    const before = db.query("SELECT * FROM spinner_verbs WHERE id=?").get(row.id);
+    expect400(() => sv.updateSpinnerVerb({ id: row.id, verb: "" }));
+    expect(db.query("SELECT * FROM spinner_verbs WHERE id=?").get(row.id)).toEqual(before);
+  });
+
+  test("toggles isEnabled without a verb", () => {
+    const row = sv.createSpinnerVerb({ verb: "Musing" }) as { id: number };
+    const updated = sv.updateSpinnerVerb({ id: row.id, isEnabled: false }) as { verb: string; is_enabled: number };
+    expect(updated.verb).toBe("Musing");
+    expect(updated.is_enabled).toBe(0);
+  });
+});
