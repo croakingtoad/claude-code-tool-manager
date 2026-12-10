@@ -12,7 +12,9 @@
 import db from "../db.ts";
 import { join } from "node:path";
 import { homedir } from "node:os";
-import { copyFileSync, existsSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import {
+  chmodSync, closeSync, copyFileSync, existsSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync,
+} from "node:fs";
 
 type Json = Record<string, unknown>;
 
@@ -88,10 +90,22 @@ function readJsonObject(path: string, label: string): Json {
 }
 
 /** Back up an existing file to <name>.bak, then write atomically via a temp file. */
+/** Config files can hold secrets: keep the original mode, never wider than owner-only for new files. */
 function backupAndWrite(path: string, data: Json): void {
-  if (existsSync(path)) copyFileSync(path, `${path}.bak`);
+  const mode = existsSync(path) ? statSync(path).mode & 0o777 : 0o600;
+  if (existsSync(path)) {
+    copyFileSync(path, `${path}.bak`);
+    chmodSync(`${path}.bak`, mode);
+  }
   const tmp = `${path}.cctm-tmp-${process.pid}`;
-  writeFileSync(tmp, JSON.stringify(data, null, 2) + "\n", "utf-8");
+  rmSync(tmp, { force: true });
+  const fd = openSync(tmp, "wx", mode);
+  try {
+    writeFileSync(fd, JSON.stringify(data, null, 2) + "\n", "utf-8");
+  } finally {
+    closeSync(fd);
+  }
+  chmodSync(tmp, mode); // openSync's mode is masked by umask
   renameSync(tmp, path);
 }
 
