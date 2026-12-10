@@ -114,7 +114,8 @@ function backupAndWrite(path: string, data: Json): void {
  * the wanted ones in place, drop names CCTM wrote earlier that are no longer wanted,
  * append new ones. Throws when the existing value is not an object.
  * `saved` holds the user's own entries CCTM replaced: a user entry about to be replaced is
- * added to it, and a name CCTM lets go of gets its saved entry back instead of being dropped.
+ * added to it, and a name CCTM lets go of gets its saved entry back instead of being dropped,
+ * also when the user removed that name from the file by hand. A restored name leaves `saved`.
  */
 function mergeServers(
   current: unknown, where: string, managed: Set<string>, wanted: Map<string, Json>, saved: Map<string, unknown>,
@@ -128,7 +129,15 @@ function mergeServers(
       if (!managed.has(name)) saved.set(name, value);
       after[name] = wanted.get(name);
     } else if (!managed.has(name)) after[name] = value;
-    else if (saved.has(name)) after[name] = saved.get(name);
+    else if (saved.has(name)) {
+      after[name] = saved.get(name);
+      saved.delete(name);
+    }
+  }
+  for (const [name, value] of saved) {
+    if (wanted.has(name) || name in after) continue;
+    after[name] = value;
+    saved.delete(name);
   }
   for (const [name, entry] of wanted) if (!(name in after)) after[name] = entry;
   return after;
@@ -252,14 +261,17 @@ function savedEntries(projectId: number, file: SyncedFile): Map<string, unknown>
   return new Map(rows.map((r) => [r.name, JSON.parse(r.value)]));
 }
 
-/** Record the names now written, and keep a saved user entry only while CCTM still writes its name. */
+/**
+ * Record the names now written. `saved` is what the write left in it: entries CCTM still replaces
+ * and entries it could not restore (no file to write). A saved entry is dropped only once restored.
+ */
 const recordWritten = db.transaction((projectId: number, file: SyncedFile, names: string[], saved: Map<string, unknown>) => {
   db.prepare("DELETE FROM project_mcp_written WHERE project_id=? AND file=?").run(projectId, file);
   const ins = db.prepare("INSERT OR IGNORE INTO project_mcp_written (project_id, file, name) VALUES (?, ?, ?)");
   for (const n of names) ins.run(projectId, file, n);
   db.prepare("DELETE FROM project_mcp_saved WHERE project_id=? AND file=?").run(projectId, file);
   const keep = db.prepare("INSERT OR REPLACE INTO project_mcp_saved (project_id, file, name, value) VALUES (?, ?, ?, ?)");
-  for (const n of names) if (saved.has(n)) keep.run(projectId, file, n, JSON.stringify(saved.get(n)));
+  for (const [n, value] of saved) keep.run(projectId, file, n, JSON.stringify(value));
 });
 
 function syncFile(projectId: number, file: SyncedFile, write: (managed: Set<string>, saved: Map<string, unknown>) => string[]) {
