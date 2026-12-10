@@ -235,3 +235,58 @@ describe("sync_project_config with a user entry of the same name (MAINT-212)", (
     expect(savedRows()).toBe(0);
   });
 });
+
+describe("sync_project_config with a name the user disabled (MAINT-215)", () => {
+  const savedDisabledRows = () =>
+    (db.query("SELECT COUNT(*) AS n FROM project_mcp_saved_disabled WHERE project_id=?").get(projectId) as { n: number }).n;
+  let claudeBefore: Record<string, unknown>;
+
+  function userState(servers: Record<string, unknown>, disabled: string[]) {
+    const c = readJson(claudeJson);
+    c.projects[PROJ].mcpServers = servers;
+    c.projects[PROJ].disabledMcpServers = disabled;
+    writeFileSync(claudeJson, JSON.stringify(c, null, 2));
+    claudeBefore = readJson(claudeJson);
+  }
+
+  test("the user's disabled same-name entry comes back disabled after unassign", () => {
+    userState({ external: { command: "ext" }, gh: { command: "USER-OWN" } }, ["user-off", "gh"]);
+    const gh = addMcp("gh");
+    project.assignMcpToProject({ projectId, mcpId: gh });
+    sync();
+    expect(projectEntry().disabledMcpServers).toEqual(["user-off"]); // CCTM's gh is enabled
+    sync(); // a second sync must keep the remembered state
+    expect(savedDisabledRows()).toBe(1);
+
+    project.removeMcpFromProject({ projectId, mcpId: gh });
+    sync();
+    expect(readJson(claudeJson)).toEqual(claudeBefore);
+    expect(savedDisabledRows()).toBe(0);
+  });
+
+  test("a disabled name with no project entry (another scope's server) is disabled again after unassign", () => {
+    userState({ external: { command: "ext" } }, ["gh", "user-off"]);
+    const gh = addMcp("gh");
+    project.assignMcpToProject({ projectId, mcpId: gh });
+    sync();
+    expect(projectEntry().disabledMcpServers).toEqual(["user-off"]);
+
+    project.removeMcpFromProject({ projectId, mcpId: gh });
+    sync();
+    expect(projectEntry().mcpServers).toEqual({ external: { command: "ext" } });
+    expect(projectEntry().disabledMcpServers).toEqual(["user-off", "gh"]);
+    expect(savedDisabledRows()).toBe(0);
+  });
+
+  test("a name CCTM disabled itself is not kept disabled after unassign", () => {
+    const gh = addMcp("gh");
+    project.assignMcpToProject({ projectId, mcpId: gh, isEnabled: false });
+    sync();
+    expect(projectEntry().disabledMcpServers).toEqual(["user-off", "gh"]);
+    expect(savedDisabledRows()).toBe(0);
+
+    project.removeMcpFromProject({ projectId, mcpId: gh });
+    sync();
+    expect(projectEntry().disabledMcpServers).toEqual(["user-off"]);
+  });
+});
