@@ -39,6 +39,35 @@ function rowToHook(row: Record<string, unknown>) {
 }
 
 /**
+ * Claude Code's hooks format: each event holds matcher groups, each group a
+ * `hooks` list of typed handlers. Ported from the Tauri app's hook_writer.rs.
+ */
+export function toClaudeHooks(hooks: ReturnType<typeof rowToHook>[]) {
+  const byEvent: Record<string, unknown[]> = {};
+  for (const h of hooks) {
+    const handler: Record<string, unknown> = { type: h.hookType };
+    if (h.hookType === "command" && h.command) handler.command = h.command;
+    if (h.hookType === "prompt" && h.prompt) handler.prompt = h.prompt;
+    if (h.hookType === "http") {
+      if (h.url) handler.url = h.url;
+      if (h.headers) handler.headers = h.headers;
+      if (h.allowedEnvVars) handler.allowedEnvVars = h.allowedEnvVars;
+    }
+    if (h.timeout != null && (h.hookType === "command" || h.hookType === "http")) handler.timeout = h.timeout;
+    if (h.ifCondition) handler.if = h.ifCondition;
+    if (h.statusMessage) handler.statusMessage = h.statusMessage;
+    if (h.once) handler.once = true;
+    if (h.asyncMode) handler.async = true;
+    if (h.shell && h.shell !== "bash") handler.shell = h.shell;
+    const group: Record<string, unknown> = {};
+    if (h.matcher) group.matcher = h.matcher;
+    group.hooks = [handler];
+    (byEvent[h.eventType] ??= []).push(group);
+  }
+  return byEvent;
+}
+
+/**
  * Write the enabled global hooks into ~/.claude/settings.json. Throws, without
  * touching the file, when it holds invalid JSON or a non-object (MAINT-216).
  * Callers run it inside the same db.transaction() as their DB change, so a
@@ -52,26 +81,8 @@ function syncGlobalHooks() {
   // Read existing settings (missing or empty file means {}), inject hooks block, write back
   const settings = readSettingsFileStrict(SETTINGS_PATH);
 
-  if (hooks.length === 0) {
-    delete settings.hooks;
-  } else {
-    // Build Claude Code hooks format: { eventType: [{ matcher, command/prompt/... }] }
-    const hookMap: Record<string, unknown[]> = {};
-    for (const h of hooks) {
-      if (!hookMap[h.eventType]) hookMap[h.eventType] = [];
-      const entry: Record<string, unknown> = {};
-      if (h.matcher) entry.matcher = h.matcher;
-      if (h.hookType === "command" && h.command) entry.command = h.command;
-      if (h.hookType === "prompt" && h.prompt) entry.prompt = h.prompt;
-      if (h.hookType === "http" && h.url) entry.url = h.url;
-      if (h.shell) entry.shell = h.shell;
-      if (h.timeout != null) entry.timeout = h.timeout;
-      if (h.once) entry.once = true;
-      if (h.asyncMode) entry.async = true;
-      hookMap[h.eventType].push(entry);
-    }
-    settings.hooks = hookMap;
-  }
+  if (hooks.length === 0) delete settings.hooks;
+  else settings.hooks = toClaudeHooks(hooks);
 
   mkdirSync(CLAUDE_DIR, { recursive: true });
   writeFileSync(SETTINGS_PATH, JSON.stringify(settings, null, 2) + "\n", "utf-8");
@@ -87,15 +98,16 @@ function seedHooksFromSettings() {
     for (const [eventName, entries] of Object.entries(hooks as Record<string, unknown[]>)) {
       if (!Array.isArray(entries)) continue;
       for (let i = 0; i < entries.length; i++) {
-        const entry = entries[i] as { matcher?: string; hooks?: Array<{ type: string; command: string; timeout?: number }> };
+        const entry = entries[i] as { matcher?: string; hooks?: Array<{ type?: string; command?: string; prompt?: string; url?: string; timeout?: number }> };
         const hookList = entry.hooks ?? [];
         for (const h of hookList) {
           seq++;
           const name = `${eventName} #${seq}`;
           db.prepare(`
-            INSERT OR IGNORE INTO hooks (name, event_type, hook_type, command, matcher, timeout, source)
-            VALUES (?, ?, 'command', ?, ?, ?, 'settings_json')
-          `).run(name, eventName, h.command ?? "", entry.matcher ?? null, h.timeout ?? null);
+            INSERT OR IGNORE INTO hooks (name, event_type, hook_type, command, prompt, url, matcher, timeout, source)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'settings_json')
+          `).run(name, eventName, h.type ?? "command", h.command ?? null, h.prompt ?? null, h.url ?? null,
+                 entry.matcher ?? null, h.timeout ?? null);
         }
       }
     }
