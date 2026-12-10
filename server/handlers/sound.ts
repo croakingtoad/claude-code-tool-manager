@@ -95,17 +95,40 @@ export function validateSoundFile(args: { path: string }) {
   if (!hasValidExt) throw new Error(`Unsupported audio format: ${args.path}`);
 }
 
-export function generateSoundHookCommand(args: { soundPath: string; method: string }): string {
+/** POSIX shell single-quoting: nothing inside '...' is expanded; a ' becomes '\''. */
+function shQuote(s: string): string {
+  return `'${s.replace(/'/g, `'\\''`)}'`;
+}
+
+/**
+ * The returned string is saved as a Claude Code hook command and run by a shell
+ * every time the hook fires, so soundPath must never break out of its quotes.
+ */
+export function generateSoundHookCommand(
+  args: { soundPath: string; method: string },
+  platform: string = process.platform,
+): string {
+  const p = args.soundPath;
+  if (!p) throw new Error("Sound path is required");
+  // Control characters (newlines included) have no place in a file path.
+  if (/[\x00-\x1f\x7f]/.test(p)) throw new Error("Sound path contains control characters");
+
   if (args.method === "python") {
     const hookScript = join(homedir(), ".claude", "hooks", "notification-hook.py");
-    return `python3 "${hookScript}" "${args.soundPath}"`;
+    return `python3 ${shQuote(hookScript)} ${shQuote(p)}`;
   }
   // Shell / OS-native
-  const platform = process.platform;
-  if (platform === "darwin") return `afplay "${args.soundPath}"`;
-  if (platform === "win32") return `powershell -c "(New-Object Media.SoundPlayer '${args.soundPath}').PlaySync()"`;
+  if (platform === "darwin") return `afplay ${shQuote(p)}`;
+  if (platform === "win32") {
+    // The path sits in a PowerShell '...' literal inside a "..." argument. Doubling
+    // ' keeps it in the literal; characters the outer shell would act on inside
+    // double quotes are refused (none of them is needed in a Windows sound path).
+    if (/["$`%!]/.test(p)) throw new Error("Sound path contains characters that cannot be used in a hook command");
+    return `powershell -c "(New-Object Media.SoundPlayer '${p.replace(/'/g, "''")}').PlaySync()"`;
+  }
   // Linux: try aplay, paplay, mpg123
-  return `aplay "${args.soundPath}" 2>/dev/null || paplay "${args.soundPath}" 2>/dev/null || mpg123 "${args.soundPath}" 2>/dev/null`;
+  const q = shQuote(p);
+  return `aplay ${q} 2>/dev/null || paplay ${q} 2>/dev/null || mpg123 ${q} 2>/dev/null`;
 }
 
 export function deployNotificationScript(): string {
