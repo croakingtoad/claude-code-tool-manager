@@ -4,11 +4,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 // server/db.ts opens ~/.claude/cctm-app.db at import time. Bun's os.homedir()
-// ignores a HOME set at runtime, so point CCTM_DB_PATH (and HOME) at a
-// throwaway dir before importing; the real ~/.claude DB is never opened.
+// ignores a HOME set at runtime, so CCTM_DB_PATH must point at a throwaway DB
+// before importing; the real ~/.claude DB is never opened. Under `bun test`,
+// server/test-preload.ts sets it to the DB shared by every test file.
 const home = mkdtempSync(join(tmpdir(), "cctm-spinner-"));
 process.env.HOME = home;
-process.env.CCTM_DB_PATH = join(home, "cctm-app.db");
+process.env.CCTM_DB_PATH ??= join(home, "cctm-app.db");
+const testDbPath = process.env.CCTM_DB_PATH;
 
 let sv: typeof import("./handlers/statusline");
 let db: typeof import("./db").default;
@@ -29,15 +31,14 @@ function expect400(fn: () => unknown) {
 
 beforeAll(async () => {
   const dbModule = await import("./db");
-  if (!dbModule.DB_PATH.startsWith(home)) throw new Error(`refusing to test against ${dbModule.DB_PATH}`);
+  if (dbModule.DB_PATH !== testDbPath || !testDbPath.startsWith(tmpdir())) throw new Error(`refusing to test against ${dbModule.DB_PATH}`);
   db = dbModule.default;
+  db.prepare("DELETE FROM spinner_verbs").run(); // the DB is shared; earlier test files may leave rows
   sv = await import("./handlers/statusline");
 });
 
-afterAll(() => {
-  db.close();
-  rmSync(home, { recursive: true, force: true });
-});
+// Do not close db: it is the one handle every test file in this run shares.
+afterAll(() => rmSync(home, { recursive: true, force: true }));
 
 describe("createSpinnerVerb", () => {
   test.each(["", "   "])("rejects %p with status 400 and inserts nothing", (verb) => {
@@ -93,5 +94,42 @@ describe("updateSpinnerVerb", () => {
     expect(updated.is_enabled).toBe(0);
     updated = sv.updateSpinnerVerb({ id: row.id, isEnabled: true }) as { is_enabled: number };
     expect(updated.is_enabled).toBe(1);
+  });
+});
+
+describe("isEnabled validation (MAINT-208)", () => {
+  // The HTTP routes pass the body's isEnabled through untyped.
+  const bad = ["false", "true", 0, 1, "", {}] as unknown as boolean[];
+
+  function expectBadBool(fn: () => unknown) {
+    let err: unknown;
+    try {
+      fn();
+    } catch (e) {
+      err = e;
+    }
+    expect(err).toBeInstanceOf(Error);
+    expect((err as Error).message).toBe("isEnabled must be true or false");
+    expect((err as { status?: number }).status).toBe(400);
+  }
+
+  test.each(bad)("createSpinnerVerb rejects isEnabled %p and inserts nothing", (isEnabled) => {
+    const before = count();
+    expectBadBool(() => sv.createSpinnerVerb({ verb: "Whatever", isEnabled }));
+    expect(count()).toBe(before);
+  });
+
+  test.each(bad)("updateSpinnerVerb rejects isEnabled %p and leaves the row unchanged", (isEnabled) => {
+    const row = sv.createSpinnerVerb({ verb: `Steady ${JSON.stringify(isEnabled)}`, isEnabled: false }) as { id: number };
+    const before = db.query("SELECT * FROM spinner_verbs WHERE id=?").get(row.id);
+    expectBadBool(() => sv.updateSpinnerVerb({ id: row.id, isEnabled }));
+    expect(db.query("SELECT * FROM spinner_verbs WHERE id=?").get(row.id)).toEqual(before);
+  });
+
+  test("createSpinnerVerb accepts true, false, null and undefined", () => {
+    expect((sv.createSpinnerVerb({ verb: "A", isEnabled: true }) as { is_enabled: number }).is_enabled).toBe(1);
+    expect((sv.createSpinnerVerb({ verb: "B", isEnabled: false }) as { is_enabled: number }).is_enabled).toBe(0);
+    expect((sv.createSpinnerVerb({ verb: "C", isEnabled: null }) as { is_enabled: number }).is_enabled).toBe(1);
+    expect((sv.createSpinnerVerb({ verb: "D" }) as { is_enabled: number }).is_enabled).toBe(1);
   });
 });
