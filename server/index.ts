@@ -22,6 +22,7 @@ import * as skill from "./handlers/skill.ts";
 import * as subagent from "./handlers/subagent.ts";
 import * as hook from "./handlers/hook.ts";
 import * as project from "./handlers/project.ts";
+import * as projectSync from "./handlers/project_sync.ts";
 import * as rule from "./handlers/rule.ts";
 import * as profile from "./handlers/profile.ts";
 import * as memory from "./handlers/memory.ts";
@@ -393,7 +394,7 @@ const ROUTES: Record<string, Handler> = {
   save_project_mappings: (b) => cloudSync.saveProjectMappings({ mappings: (b.mappings ?? []) as unknown[] }),
   push_sync:             () => cloudSync.pushSync(),
   pull_sync:             () => cloudSync.pullSync(),
-  sync_project_config:   (b) => null,
+  sync_project_config:   (b) => projectSync.syncProjectConfig({ projectId: num(b.projectId ?? b.project_id) }),
   sync_global_config:    () => null,
   sync_spinner_verbs:    () => null,
 
