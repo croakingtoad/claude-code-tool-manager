@@ -297,3 +297,34 @@ export function syncProjectConfig(args: { projectId: number }): null {
   syncFile(projectId, "mcp_json", (managed, saved) => writeProjectMcpJson(projectPath, mcps, managed, saved));
   return null;
 }
+
+/**
+ * Hand a project's config files back to the user before the project is removed: exactly a
+ * sync with no MCPs assigned, so every saved user entry is put back and every name CCTM wrote
+ * is dropped, in ~/.claude.json and <path>/.mcp.json. Throws, leaving the project in place,
+ * when a file cannot be read or written. A missing project directory releases ~/.claude.json
+ * only; a project CCTM never wrote to touches no file.
+ */
+export function releaseProjectConfig(projectId: number): void {
+  const row = db.query("SELECT path FROM projects WHERE id=?").get(projectId) as { path: string } | null;
+  if (!row) return;
+  const ours = db.query(`
+    SELECT 1 FROM project_mcp_written WHERE project_id=?1 UNION ALL SELECT 1 FROM project_mcp_saved WHERE project_id=?1 LIMIT 1
+  `).get(projectId);
+  if (!ours) return;
+
+  const projectPath = row.path;
+  const hasDir = existsSync(projectPath) && statSync(projectPath).isDirectory();
+  if (hasDir) {
+    // Check .mcp.json before touching ~/.claude.json, so a bad file refuses the removal whole.
+    const mcpJsonPath = join(projectPath, ".mcp.json");
+    const servers = readJsonObject(mcpJsonPath, ".mcp.json").mcpServers;
+    if (servers !== undefined && (!servers || typeof servers !== "object" || Array.isArray(servers))) {
+      throw new Error(`mcpServers in ${mcpJsonPath} is not an object. Refusing to overwrite it.`);
+    }
+  }
+  const claudeJsonPath = join(process.env.HOME || homedir(), ".claude.json");
+  syncFile(projectId, "claude_json", (managed, saved) =>
+    writeProjectToClaudeJson(claudeJsonPath, projectPath, [], managed, saved));
+  if (hasDir) syncFile(projectId, "mcp_json", (managed, saved) => writeProjectMcpJson(projectPath, [], managed, saved));
+}
