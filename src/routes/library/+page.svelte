@@ -14,6 +14,11 @@
 	let deletingMcp = $state<Mcp | null>(null);
 	let testingMcp = $state<Mcp | null>(null);
 	let gatewayMcpIds = $state<Set<number>>(new Set());
+	// Deleting a global MCP also removes it from Claude Code's ~/.claude.json, so warn harder.
+	// 'claude_json' is the source the server stores for MCPs imported from ~/.claude.json.
+	let deletingIsGlobal = $derived(
+		!!deletingMcp && (deletingMcp.isEnabledGlobal || deletingMcp.source === 'claude_json')
+	);
 
 	onMount(async () => {
 		await loadGatewayMcps();
@@ -145,7 +150,7 @@
 <ConfirmDialog
 	open={!!deletingMcp}
 	title={i18n.t('mcp.deleteMcp')}
-	message={i18n.t('mcp.deleteConfirm', { name: deletingMcp?.name ?? '' })}
+	message={i18n.t(deletingIsGlobal ? 'mcp.deleteConfirmGlobal' : 'mcp.deleteConfirm', { name: deletingMcp?.name ?? '' })}
 	confirmText={i18n.t('common.delete')}
 	onConfirm={handleDeleteMcp}
 	onCancel={() => (deletingMcp = null)}
