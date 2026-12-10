@@ -232,22 +232,32 @@ function requireVerb(verb: string | undefined): string {
   return trimmed;
 }
 
-export function createSpinnerVerb(args: { verb: string; isEnabled?: boolean }) {
+// HTTP bodies are untyped, so a string "false" or a number could arrive here;
+// accept only a real boolean (or null/undefined for "not given").
+function optionalBool(value: unknown): boolean | undefined {
+  if (value == null) return undefined;
+  if (typeof value === "boolean") return value;
+  throw Object.assign(new Error("isEnabled must be true or false"), { status: 400 });
+}
+
+export function createSpinnerVerb(args: { verb: string; isEnabled?: boolean | null }) {
   const verb = requireVerb(args.verb);
+  const isEnabled = optionalBool(args.isEnabled);
   const count = (db.query("SELECT COUNT(*) as c FROM spinner_verbs").get() as { c: number }).c;
   const result = db.prepare("INSERT INTO spinner_verbs (verb, is_enabled, display_order) VALUES (?, ?, ?)").run(
-    verb, args.isEnabled !== false ? 1 : 0, count
+    verb, isEnabled === false ? 0 : 1, count
   );
   return db.query("SELECT * FROM spinner_verbs WHERE id=?").get(result.lastInsertRowid as number);
 }
 
-export function updateSpinnerVerb(args: { id: number; verb?: string | null; isEnabled?: boolean }) {
+export function updateSpinnerVerb(args: { id: number; verb?: string | null; isEnabled?: boolean | null }) {
   const verb = args.verb == null ? undefined : requireVerb(args.verb);
+  const isEnabled = optionalBool(args.isEnabled);
   const existing = db.query("SELECT * FROM spinner_verbs WHERE id=?").get(args.id) as Record<string, unknown>;
   if (!existing) throw new Error(`SpinnerVerb id=${args.id} not found`);
   db.prepare("UPDATE spinner_verbs SET verb=?, is_enabled=?, updated_at=? WHERE id=?").run(
     verb ?? existing.verb,
-    "isEnabled" in args ? (args.isEnabled ? 1 : 0) : existing.is_enabled,
+    isEnabled === undefined ? existing.is_enabled : (isEnabled ? 1 : 0),
     now(),
     args.id,
   );
