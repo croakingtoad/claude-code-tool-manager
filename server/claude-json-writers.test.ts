@@ -1,30 +1,22 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, mock, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import * as os from "node:os";
 import { join } from "node:path";
 
-// CLAUDE_JSON_PATH is computed from homedir() at import time. Bun's homedir() ignores a
-// runtime change to process.env.HOME, so mock node:os before the handler is imported.
+// CLAUDE_JSON_PATH is computed from homedir() at import time. server/test-preload.ts mocks
+// node:os so homedir() is one temp dir for the whole run (and removes it at the end).
 // Never let these tests reach the real ~/.claude.json.
-const home = mkdtempSync(join(os.tmpdir(), "cctm-claude-json-"));
+const home = os.homedir();
 process.env.HOME = home;
-const realHomedir = os.homedir;
-mock.module("node:os", () => ({ ...os, homedir: () => home }));
 const path = join(home, ".claude.json");
 
 let h: typeof import("./handlers/claude_settings");
 beforeAll(async () => {
-  expect((await import("node:os")).homedir()).toBe(home);
+  expect(home.startsWith(os.tmpdir())).toBe(true);
   h = await import("./handlers/claude_settings");
 });
 beforeEach(() => rmSync(path, { force: true }));
-// Bun keeps module mocks for the whole `bun test` process, and mock.restore() does not undo
-// mock.module(). Re-mock node:os with the real homedir() so later test files are not pointed
-// at this file's temp dir. Modules already imported here (claude_settings) keep the temp path.
-afterAll(() => {
-  mock.module("node:os", () => ({ ...os, homedir: realHomedir }));
-  rmSync(home, { recursive: true, force: true });
-});
+afterAll(() => rmSync(path, { force: true }));
 
 const writers = {
   add: () => h.addMcpToClaudeJson({ projectPath: "", mcpName: "x", mcpConfig: { command: "x" } }),
