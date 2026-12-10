@@ -4,7 +4,9 @@
  * Port of upstream src-tauri/src/services/statusline_writer.rs
  * (generate_script_from_segments_with_theme and helpers) and the
  * SegmentsPayload / StatusLineSegment model from src-tauri/src/db/models.rs.
- * The emitted Python text must stay byte-identical to the Rust version.
+ * The emitted Python text stays byte-identical to the Rust version, except
+ * that user text (label, separatorChar, customText) is escaped with pyText()
+ * before it is placed in a Python string literal; upstream pastes it raw.
  *
  * Templates are String.raw literals copied from the Rust raw strings and
  * expanded by fmt(), which follows Rust format! rules: `{{`/`}}` are literal
@@ -78,6 +80,28 @@ function fmt(template: string, args: Record<string, string | number>): string {
     if (!(name! in args)) throw new Error(`fmt: missing argument ${name}`);
     return String(args[name!]);
   });
+}
+
+/**
+ * User text escaped for the body of a double-quoted Python string literal, so it
+ * is shown as typed and never parsed as code. Inside an f-string (`fstring`),
+ * braces are doubled so they stay literal instead of becoming expressions.
+ * Control characters become \\xNN escapes so the literal stays on one line.
+ */
+export function pyText(text: string, fstring: boolean): string {
+  let out = "";
+  for (const ch of text) {
+    const cp = ch.codePointAt(0)!;
+    if (ch === "\\") out += "\\\\";
+    else if (ch === '"') out += '\\"';
+    else if (fstring && (ch === "{" || ch === "}")) out += ch + ch;
+    else if (ch === "\n") out += "\\n";
+    else if (ch === "\r") out += "\\r";
+    else if (ch === "\t") out += "\\t";
+    else if (cp < 0x20 || cp === 0x7f) out += "\\x" + cp.toString(16).padStart(2, "0");
+    else out += ch;
+  }
+  return out;
 }
 
 /** Interpreter used to run the script ("python" on Windows, upstream python_command). */
@@ -190,9 +214,9 @@ function defaultSegmentCode(seg: StatusLineSegment, colorStart: string, labelPre
         parts.append(f"{color_start}{label_prefix}{{mode.upper()}}{color_end}")
 `, c) };
     case "separator":
-      return { usage: false, code: fmt("    parts.append(f\"{color_start}{sep}{color_end}\")\n", { ...c, sep: seg.separatorChar ?? "|" }) };
+      return { usage: false, code: fmt("    parts.append(f\"{color_start}{sep}{color_end}\")\n", { ...c, sep: pyText(seg.separatorChar ?? "|", true) }) };
     case "custom_text":
-      return { usage: false, code: fmt("    parts.append(f\"{color_start}{text}{color_end}\")\n", { ...c, text: seg.customText ?? "" }) };
+      return { usage: false, code: fmt("    parts.append(f\"{color_start}{text}{color_end}\")\n", { ...c, text: pyText(seg.customText ?? "", true) }) };
     case "context_remaining": {
       if ((seg.format ?? "percentage") === "bar") {
         return { usage: false, code: fmt(String.raw`    ctx = data.get("context_window", {{}})
@@ -381,7 +405,7 @@ export function generateScriptFromSegmentsWithTheme(segments: StatusLineSegment[
     const colorStart = buildColorCode(seg.color ?? "white", seg.bgColor ?? null);
     const colorEnd = "\\033[0m";
     const label = seg.label ?? "";
-    const labelPrefix = label === "" ? "" : `${label} `;
+    const labelPrefix = label === "" ? "" : `${pyText(label, true)} `;
     const { code, usage } = defaultSegmentCode(seg, colorStart, labelPrefix, colorEnd);
     partsCode += code;
     if (usage) needsUsageApi = true;
@@ -613,7 +637,7 @@ function powerlineSegmentCode(seg: StatusLineSegment, v: Record<string, string>)
     {var_name} = ("{fg_num}", "{bg_num}", f"{label_prefix}{{mode.upper()}}") if mode else None
 `, v) };
     case "custom_text":
-      return { usage: false, code: fmt("    {var_name} = (\"{fg_num}\", \"{bg_num}\", \"{text}\")\n", { ...v, text: seg.customText ?? "" }) };
+      return { usage: false, code: fmt("    {var_name} = (\"{fg_num}\", \"{bg_num}\", \"{text}\")\n", { ...v, text: pyText(seg.customText ?? "", false) }) };
     case "five_hour_usage":
     case "weekly_usage": {
       const key = seg.type === "five_hour_usage" ? "five_hour" : "seven_day";
@@ -699,7 +723,7 @@ function generatePowerlineScript(segments: StatusLineSegment[], theme: string): 
       var_name: `seg_${i}`,
       fg_num: ansiFgColorNum(fg),
       bg_num: ansiBgColorNum(bg),
-      label_prefix: label === "" ? "" : `${label} `,
+      label_prefix: label === "" ? "" : `${pyText(label, true)} `,
     });
     extractCode += code;
     if (usage) needsUsageApi = true;
