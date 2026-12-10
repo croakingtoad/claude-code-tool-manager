@@ -1,7 +1,7 @@
 /**
  * Profiles — stored in SQLite. Profile items reference MCPs, skills, commands, subagents, hooks.
  */
-import db from "../db.ts";
+import db, { type Row } from "../db.ts";
 import { now } from "../utils.ts";
 
 function rowToProfile(row: Record<string, unknown>) {
@@ -17,7 +17,7 @@ function rowToProfile(row: Record<string, unknown>) {
 }
 
 function getProfileItems(profileId: number) {
-  return (db.query("SELECT * FROM profile_items WHERE profile_id=? ORDER BY item_type, item_id ASC").all(profileId) as Record<string, unknown>[]).map((r) => ({
+  return (db.query("SELECT * FROM profile_items WHERE profile_id=? ORDER BY item_type, item_id ASC").all(profileId) as Row[]).map((r) => ({
     id: r.id,
     profileId: r.profile_id,
     itemType: r.item_type,
@@ -44,7 +44,7 @@ export function createProfile(args: { name: string; description?: string | null;
 }
 
 export function updateProfile(args: { id: number; name?: string; description?: string | null; icon?: string | null }) {
-  const existing = db.query("SELECT * FROM profiles WHERE id=?").get(args.id) as Record<string, unknown>;
+  const existing = db.query("SELECT * FROM profiles WHERE id=?").get(args.id) as Row;
   if (!existing) throw new Error(`Profile id=${args.id} not found`);
 
   db.prepare("UPDATE profiles SET name=?, description=?, icon=?, updated_at=? WHERE id=?").run(

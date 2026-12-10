@@ -1,7 +1,7 @@
 /**
  * Slash Commands — stored in SQLite + synced to ~/.claude/commands/ as .md files.
  */
-import db from "../db.ts";
+import db, { type Row } from "../db.ts";
 import { parseJsonArray, now } from "../utils.ts";
 import { join } from "node:path";
 import { homedir } from "node:os";
@@ -93,7 +93,7 @@ export function updateCommand(args: {
   model?: string | null;
   tags?: string[] | null;
 }) {
-  const existing = db.query("SELECT * FROM commands WHERE id=?").get(args.id) as Record<string, unknown>;
+  const existing = db.query("SELECT * FROM commands WHERE id=?").get(args.id) as Row;
   if (!existing) throw new Error(`Command id=${args.id} not found`);
 
   const newContent = args.content ?? existing.content as string;

@@ -1,7 +1,7 @@
 /**
  * Statuslines — stored in SQLite; active statusline synced to settings.
  */
-import db from "../db.ts";
+import db, { type Row } from "../db.ts";
 import { parseJsonArray, now } from "../utils.ts";
 import { join } from "node:path";
 import { homedir } from "node:os";
@@ -97,7 +97,7 @@ function syncActiveStatuslineToSettings(statusline: StatusLine | null) {
   writeSettings(settings);
 }
 
-const getRow = (id: number) => db.query("SELECT * FROM statuslines WHERE id=?").get(id) as Record<string, unknown> | null;
+const getRow = (id: number) => db.query("SELECT * FROM statuslines WHERE id=?").get(id) as Row | null;
 
 function seedStatuslineFromSettings() {
   if (!existsSync(settingsPath())) return;
@@ -301,7 +301,7 @@ export function createSpinnerVerb(args: { verb: string; isEnabled?: boolean | nu
 export function updateSpinnerVerb(args: { id: number; verb?: string | null; isEnabled?: boolean | null }) {
   const verb = args.verb == null ? undefined : requireVerb(args.verb);
   const isEnabled = optionalBool(args.isEnabled);
-  const existing = db.query("SELECT * FROM spinner_verbs WHERE id=?").get(args.id) as Record<string, unknown>;
+  const existing = db.query("SELECT * FROM spinner_verbs WHERE id=?").get(args.id) as Row;
   if (!existing) throw new Error(`SpinnerVerb id=${args.id} not found`);
   db.prepare("UPDATE spinner_verbs SET verb=?, is_enabled=?, updated_at=? WHERE id=?").run(
     verb ?? existing.verb,

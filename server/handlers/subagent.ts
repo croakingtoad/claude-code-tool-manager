@@ -1,7 +1,7 @@
 /**
  * Subagents — stored in SQLite + synced to ~/.claude/agents/ as .md files.
  */
-import db from "../db.ts";
+import db, { type Row } from "../db.ts";
 import { parseJsonArray, now } from "../utils.ts";
 import { join } from "node:path";
 import { homedir } from "node:os";
@@ -116,7 +116,7 @@ export function createSubagent(args: {
 }
 
 export function updateSubagent(args: { id: number } & Partial<Parameters<typeof createSubagent>[0]>) {
-  const existing = db.query("SELECT * FROM subagents WHERE id=?").get(args.id) as Record<string, unknown>;
+  const existing = db.query("SELECT * FROM subagents WHERE id=?").get(args.id) as Row;
   if (!existing) throw new Error(`Subagent id=${args.id} not found`);
 
   const newName = args.name ?? existing.name as string;

@@ -1,7 +1,7 @@
 /**
  * Hooks — stored in SQLite; global hooks synced to ~/.claude/settings.json.
  */
-import db from "../db.ts";
+import db, { type Row } from "../db.ts";
 import { parseJsonArray, now } from "../utils.ts";
 import { join } from "node:path";
 import { homedir } from "node:os";
@@ -15,7 +15,7 @@ function rowToHook(row: Record<string, unknown>) {
     id: row.id,
     name: row.name,
     description: row.description ?? null,
-    eventType: row.event_type,
+    eventType: row.event_type as string,
     matcher: row.matcher ?? null,
     hookType: row.hook_type,
     command: row.command ?? null,
@@ -165,7 +165,7 @@ export function createHookFromTemplate(args: { templateId: number; name?: string
 }
 
 export function updateHook(args: { id: number } & Partial<Parameters<typeof createHook>[0]>) {
-  const existing = db.query("SELECT * FROM hooks WHERE id=?").get(args.id) as Record<string, unknown>;
+  const existing = db.query("SELECT * FROM hooks WHERE id=?").get(args.id) as Row;
   if (!existing) throw new Error(`Hook id=${args.id} not found`);
 
   db.prepare(`
@@ -174,11 +174,11 @@ export function updateHook(args: { id: number } & Partial<Parameters<typeof crea
                      once=?, async_mode=?, shell=?, tags=?, updated_at=?
     WHERE id=?
   `).run(
-    "name" in args ? args.name : existing.name,
+    args.name ?? existing.name,
     "description" in args ? (args.description ?? null) : existing.description,
-    "eventType" in args ? args.eventType : existing.event_type,
+    args.eventType ?? existing.event_type,
     "matcher" in args ? (args.matcher ?? null) : existing.matcher,
-    "hookType" in args ? args.hookType : existing.hook_type,
+    args.hookType ?? existing.hook_type,
     "command" in args ? (args.command ?? null) : existing.command,
     "prompt" in args ? (args.prompt ?? null) : existing.prompt,
     "timeout" in args ? (args.timeout ?? null) : existing.timeout,

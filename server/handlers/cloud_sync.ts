@@ -107,11 +107,11 @@ export function getSyncStatus() {
 }
 
 export function getProjectMappings() {
-  return (readState() as Record<string, unknown>).projectMappings ?? [];
+  return readState().projectMappings ?? [];
 }
 
 export function saveProjectMappings(args: { mappings: unknown[] }) {
-  const state = readState() as Record<string, unknown>;
+  const state = readState();
   state.projectMappings = args.mappings;
   writeFileSync(SYNC_STATE_PATH, JSON.stringify(state, null, 2));
 }
