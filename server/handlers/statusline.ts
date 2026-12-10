@@ -237,8 +237,8 @@ export function createSpinnerVerb(args: { verb: string; isEnabled?: boolean }) {
   return db.query("SELECT * FROM spinner_verbs WHERE id=?").get(result.lastInsertRowid as number);
 }
 
-export function updateSpinnerVerb(args: { id: number; verb?: string; isEnabled?: boolean }) {
-  const verb = args.verb === undefined ? undefined : requireVerb(args.verb);
+export function updateSpinnerVerb(args: { id: number; verb?: string | null; isEnabled?: boolean }) {
+  const verb = args.verb == null ? undefined : requireVerb(args.verb);
   const existing = db.query("SELECT * FROM spinner_verbs WHERE id=?").get(args.id) as Record<string, unknown>;
   if (!existing) throw new Error(`SpinnerVerb id=${args.id} not found`);
   db.prepare("UPDATE spinner_verbs SET verb=?, is_enabled=?, updated_at=? WHERE id=?").run(

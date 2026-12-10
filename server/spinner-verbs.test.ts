@@ -66,4 +66,11 @@ describe("updateSpinnerVerb", () => {
     expect(updated.verb).toBe("Musing");
     expect(updated.is_enabled).toBe(0);
   });
+
+  test("treats a null verb as not given (the HTTP route sends null when verb is absent)", () => {
+    const row = sv.createSpinnerVerb({ verb: "Ruminating" }) as { id: number };
+    const updated = sv.updateSpinnerVerb({ id: row.id, verb: null, isEnabled: false }) as { verb: string; is_enabled: number };
+    expect(updated.verb).toBe("Ruminating");
+    expect(updated.is_enabled).toBe(0);
+  });
 });
