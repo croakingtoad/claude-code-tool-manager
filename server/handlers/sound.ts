@@ -154,7 +154,8 @@ def play_sound(path):
             if subprocess.run(cmd, capture_output=True).returncode == 0:
                 break
     elif os_name == "Windows":
-        subprocess.run(["powershell", "-c", f"(New-Object Media.SoundPlayer '{path}').PlaySync()"], check=False)
+        quoted = path.replace("'", "''")
+        subprocess.run(["powershell", "-c", f"(New-Object Media.SoundPlayer '{quoted}').PlaySync()"], check=False)
 
 if __name__ == "__main__":
     if len(sys.argv) > 1:
