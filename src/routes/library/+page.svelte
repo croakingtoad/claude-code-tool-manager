@@ -17,7 +17,7 @@
 	// Deleting a global MCP also removes it from Claude Code's ~/.claude.json, so warn harder.
 	// 'claude_json' is the source the server stores for MCPs imported from ~/.claude.json.
 	let deletingIsGlobal = $derived(
-		!!deletingMcp && (deletingMcp.isEnabledGlobal || (deletingMcp.source as string) === 'claude_json')
+		!!deletingMcp && (deletingMcp.isEnabledGlobal || deletingMcp.source === 'claude_json')
 	);
 
 	onMount(async () => {
