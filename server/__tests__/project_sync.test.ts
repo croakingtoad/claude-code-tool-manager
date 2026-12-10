@@ -234,4 +234,45 @@ describe("sync_project_config with a user entry of the same name (MAINT-212)", (
     expect(readJson(mcpJson)).toEqual(mcpBefore);
     expect(savedRows()).toBe(0);
   });
+
+  test("a saved entry whose name the user deleted by hand is put back on unassign (MAINT-218)", () => {
+    expect(claudeJson.startsWith(tmp) && mcpJson.startsWith(tmp)).toBe(true);
+    const gh = addMcp("gh");
+    project.assignMcpToProject({ projectId, mcpId: gh });
+    sync();
+    const c = readJson(claudeJson);
+    delete c.projects[PROJ].mcpServers.gh;
+    writeFileSync(claudeJson, JSON.stringify(c, null, 2));
+    const m = readJson(mcpJson);
+    delete m.mcpServers.gh;
+    writeFileSync(mcpJson, JSON.stringify(m, null, 2));
+
+    project.removeMcpFromProject({ projectId, mcpId: gh });
+    sync();
+    expect(projectEntry().mcpServers).toEqual({ external: { command: "ext" }, z: { command: "z" }, gh: userGh });
+    expect(readJson(mcpJson).mcpServers).toEqual({ "external-mcpjson": { command: "extj" }, z: { command: "z" }, gh: userGh });
+    expect(savedRows()).toBe(0);
+  });
+
+  test("a saved entry is kept, and no file is recreated, while there is no file to restore it to (MAINT-218)", () => {
+    expect(claudeJson.startsWith(tmp) && mcpJson.startsWith(tmp)).toBe(true);
+    const gh = addMcp("gh");
+    project.assignMcpToProject({ projectId, mcpId: gh });
+    sync();
+    rmSync(mcpJson);
+    const c = readJson(claudeJson);
+    delete c.projects[PROJ];
+    writeFileSync(claudeJson, JSON.stringify(c, null, 2));
+
+    project.removeMcpFromProject({ projectId, mcpId: gh });
+    sync();
+    expect(existsSync(mcpJson)).toBe(false);
+    expect(PROJ in readJson(claudeJson).projects).toBe(false);
+    expect(savedRows()).toBe(2);
+
+    writeFileSync(mcpJson, "{}");
+    sync();
+    expect(readJson(mcpJson).mcpServers).toEqual({ gh: userGh });
+    expect(savedRows()).toBe(1);
+  });
 });
