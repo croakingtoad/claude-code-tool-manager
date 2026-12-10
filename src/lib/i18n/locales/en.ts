@@ -139,6 +139,7 @@ export const en = {
 	'mcp.editMcp': 'Edit MCP',
 	'mcp.deleteMcp': 'Delete MCP',
 	'mcp.deleteConfirm': 'Are you sure you want to delete \'{name}\'? This will remove it from all projects.',
+	'mcp.deleteConfirmGlobal': 'Are you sure you want to delete \'{name}\'? This will remove it from all projects and from Claude Code\'s global configuration (~/.claude.json), so it will no longer be available in Claude Code anywhere.',
 	'mcp.created': 'MCP created successfully',
 	'mcp.createFailed': 'Failed to create MCP',
 	'mcp.updated': 'MCP updated successfully',

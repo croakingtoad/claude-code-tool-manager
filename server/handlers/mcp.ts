@@ -150,7 +150,12 @@ export function updateMcp(args: {
 }
 
 export function deleteMcp(args: { id: number }) {
+  const row = db.query("SELECT name FROM mcps WHERE id=?").get(args.id) as { name: string } | null;
+  if (!row) return;
+  db.prepare("DELETE FROM global_mcps WHERE mcp_id=?").run(args.id);
   db.prepare("DELETE FROM mcps WHERE id=?").run(args.id);
+  // Take the name out of ~/.claude.json too, or the next list would import it again.
+  syncGlobalConfig({ removed: [row.name] });
 }
 
 export function toggleMcpFavorite(args: { id: number }) {
