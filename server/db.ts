@@ -92,6 +92,15 @@ db.exec(`
     FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
   );
 
+  -- Names the user had in projects[<path>].disabledMcpServers of ~/.claude.json when project
+  -- sync took the name over with a CCTM MCP; disabled again when CCTM stops writing that name.
+  CREATE TABLE IF NOT EXISTS project_mcp_saved_disabled (
+    project_id INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    PRIMARY KEY (project_id, name),
+    FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+  );
+
   -- Global MCP Assignments
   CREATE TABLE IF NOT EXISTS global_mcps (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
