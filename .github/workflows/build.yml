@@ -34,7 +34,7 @@ jobs:
         uses: oven-sh/setup-bun@v2
 
       - name: Run server tests
-        run: bun test server/
+        run: npm run test:server
 
       - name: Run Vitest unit tests
         run: npm run test:run

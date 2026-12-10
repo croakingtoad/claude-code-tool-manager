@@ -14,12 +14,13 @@
     "test": "vitest",
     "test:ui": "vitest --ui",
     "test:run": "vitest run",
+    "test:server": "bun test server/",
     "coverage:svelte": "vitest run --coverage && start coverage/index.html",
     "coverage:svelte:text": "vitest run --coverage",
     "coverage:ui": "vitest --coverage --ui",
     "test:e2e": "playwright test",
     "test:e2e:ui": "playwright test --ui",
-    "test:all": "npm run test:run && npm run test:e2e",
+    "test:all": "npm run test:server && npm run test:run && npm run test:e2e",
     "prepare": "git config core.hooksPath .githooks"
   },
   "dependencies": {
