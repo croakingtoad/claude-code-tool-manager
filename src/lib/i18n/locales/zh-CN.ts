@@ -146,6 +146,7 @@ export const zhCN: Translations = {
 	'mcp.editMcp': '编辑 MCP',
 	'mcp.deleteMcp': '删除 MCP',
 	'mcp.deleteConfirm': '确定要删除「{name}」吗？这将从所有项目中移除。',
+	'mcp.deleteConfirmGlobal': '确定要删除「{name}」吗？这将从所有项目以及 Claude Code 的全局配置（~/.claude.json）中移除，之后它在 Claude Code 中将不再可用。',
 	'mcp.created': 'MCP 创建成功',
 	'mcp.createFailed': '无法创建 MCP',
 	'mcp.updated': 'MCP 更新成功',
