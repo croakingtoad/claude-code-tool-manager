@@ -1,5 +1,5 @@
 /**
- * Tests for the global hooks sync into ~/.claude/settings.json (MAINT-216).
+ * Tests for the global hooks sync into ~/.claude/settings.json (MAINT-216, MAINT-227).
  * Run with: bun test server/__tests__/hook_sync.test.ts
  * Uses a temp HOME and a temp SQLite DB, so no real config is touched.
  */
@@ -131,7 +131,7 @@ describe("readable settings.json is synced", () => {
     const s = JSON.parse(readFileSync(SETTINGS, "utf8"));
     expect(s.model).toBe("opus");
     expect(s.permissions).toEqual({ allow: ["Bash(ls)"] });
-    expect(s.hooks).toEqual({ Stop: [{ command: "echo keep" }] });
+    expect(s.hooks).toEqual({ Stop: [{ hooks: [{ type: "command", command: "echo keep" }] }] });
     expect(globalRows()).toEqual([{ hook_id: id, is_enabled: 1 }]);
   });
 
@@ -139,6 +139,42 @@ describe("readable settings.json is synced", () => {
     const id = newHook("fresh");
     expect(existsSync(SETTINGS)).toBe(false);
     hook.addGlobalHook({ hookId: id });
-    expect(JSON.parse(readFileSync(SETTINGS, "utf8"))).toEqual({ hooks: { Stop: [{ command: "echo fresh" }] } });
+    expect(JSON.parse(readFileSync(SETTINGS, "utf8"))).toEqual({ hooks: { Stop: [{ hooks: [{ type: "command", command: "echo fresh" }] }] } });
+  });
+});
+
+describe("Claude Code's nested hooks format (MAINT-227)", () => {
+  test("sync writes each hook as a matcher group with a typed hooks list", () => {
+    const a = hook.createHook({ name: "fmt", eventType: "PostToolUse", matcher: "Write|Edit", hookType: "command",
+      command: "prettier --write .", timeout: 30, asyncMode: true, statusMessage: "Formatting" }).id as number;
+    const b = hook.createHook({ name: "check", eventType: "Stop", hookType: "prompt", prompt: "Is the task done?" }).id as number;
+    const c = hook.createHook({ name: "notify", eventType: "Stop", hookType: "http", url: "http://localhost:9/h",
+      headers: { "X-Token": "$TOKEN" }, allowedEnvVars: ["TOKEN"], shell: "bash" }).id as number;
+    for (const id of [a, b, c]) hook.addGlobalHook({ hookId: id });
+    expect(JSON.parse(readFileSync(SETTINGS, "utf8")).hooks).toEqual({
+      PostToolUse: [{ matcher: "Write|Edit", hooks: [
+        { type: "command", command: "prettier --write .", timeout: 30, statusMessage: "Formatting", async: true }] }],
+      Stop: [
+        { hooks: [{ type: "prompt", prompt: "Is the task done?" }] },
+        { hooks: [{ type: "http", url: "http://localhost:9/h", headers: { "X-Token": "$TOKEN" }, allowedEnvVars: ["TOKEN"] }] },
+      ],
+    });
+  });
+
+  test("hooks seeded from settings.json sync back unchanged", () => {
+    const original = {
+      PreToolUse: [{ matcher: "Bash", hooks: [{ type: "command", command: "./guard.sh", timeout: 10 }] }],
+      Stop: [
+        { hooks: [{ type: "command", command: "echo done" }] },
+        { hooks: [{ type: "prompt", prompt: "Did you run the tests?" }] },
+      ],
+    };
+    writeFileSync(SETTINGS, JSON.stringify({ model: "x", hooks: original }));
+    const seeded = hook.getAllHooks();
+    expect(seeded).toHaveLength(3);
+    for (const h of [...seeded].sort((x, y) => (x.id as number) - (y.id as number))) hook.addGlobalHook({ hookId: h.id as number });
+    const s = JSON.parse(readFileSync(SETTINGS, "utf8"));
+    expect(s.model).toBe("x");
+    expect(s.hooks).toEqual(original);
   });
 });
