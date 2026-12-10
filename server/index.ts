@@ -395,7 +395,8 @@ const ROUTES: Record<string, Handler> = {
   pull_sync:             () => cloudSync.pullSync(),
   sync_project_config:   (b) => null,
   sync_global_config:    () => null,
-  sync_spinner_verbs:    () => null,
+  sync_spinner_verbs:    () => { statusline.syncSpinnerVerbs(); return null; },
+  read_current_spinner_verbs_config: () => statusline.readCurrentSpinnerVerbsConfig(),
 
   // ── Debug extras ──────────────────────────────────────────────────────────
   disable_debug_mode: () => null,

@@ -260,3 +260,42 @@ export function reorderSpinnerVerbs(args: { ids: number[] }) {
 export function setSpinnerVerbMode(args: { mode: string }) {
   db.prepare("UPDATE spinner_verb_config SET mode=?, updated_at=? WHERE id=1").run(args.mode, now());
 }
+
+/** Read ~/.claude/settings.json. Missing file → {}. Unparseable file → throw, so a sync never overwrites it. */
+function readSettingsStrict(): Record<string, unknown> {
+  if (!existsSync(SETTINGS_PATH)) return {};
+  const text = readFileSync(SETTINGS_PATH, "utf-8");
+  if (!text.trim()) return {};
+  const parsed = JSON.parse(text);
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error(`${SETTINGS_PATH} is not a JSON object`);
+  }
+  return parsed as Record<string, unknown>;
+}
+
+/**
+ * Port of upstream sync_spinner_verbs_from_db: write the enabled verbs (display order)
+ * and the mode to settings.spinnerVerbs, or remove the key when none are enabled.
+ * Every other key in settings.json is kept. Errors propagate so the endpoint fails.
+ */
+export function syncSpinnerVerbs() {
+  const { mode, verbs } = getAllSpinnerVerbs();
+  const enabled = verbs
+    .filter((v) => v.isEnabled && typeof v.verb === "string" && v.verb.trim() !== "")
+    .map((v) => v.verb as string);
+
+  const settings = readSettingsStrict();
+  if (enabled.length > 0) {
+    settings.spinnerVerbs = { mode, verbs: enabled };
+  } else {
+    delete settings.spinnerVerbs;
+  }
+
+  mkdirSync(CLAUDE_DIR, { recursive: true });
+  writeFileSync(SETTINGS_PATH, JSON.stringify(settings, null, 2) + "\n", "utf-8");
+}
+
+/** Port of upstream read_current_spinner_verbs_config: settings.spinnerVerbs or null. */
+export function readCurrentSpinnerVerbsConfig() {
+  return readSettingsStrict().spinnerVerbs ?? null;
+}
