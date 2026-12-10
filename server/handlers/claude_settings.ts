@@ -68,6 +68,23 @@ function readSettingsFile(path: string): Record<string, unknown> {
   }
 }
 
+/** For writers: throws instead of returning {} so an unparseable settings file is never overwritten. */
+export function readSettingsFileStrict(path: string): Record<string, unknown> {
+  if (!existsSync(path)) return {};
+  const text = readFileSync(path, "utf-8");
+  if (!text.trim()) return {};
+  const refuse = (why: string) =>
+    new Error(`${path} ${why}; refusing to overwrite it. Fix or remove the file and try again.`);
+  let data: unknown;
+  try {
+    data = JSON.parse(text);
+  } catch (e) {
+    throw refuse(`is not valid JSON (${(e as Error).message})`);
+  }
+  if (!isPlainObject(data)) throw refuse("does not contain a JSON object");
+  return data;
+}
+
 function writeSettingsFile(path: string, data: Record<string, unknown>): void {
   const dir = path.replace(/\/[^/]+$/, "");
   mkdirSync(dir, { recursive: true });
@@ -241,7 +258,7 @@ export function saveClaudeSettings(args: {
   settings: Record<string, unknown>;
 }) {
   const path = resolveSettingsPath(args.scope, args.projectPath);
-  const existing = readSettingsFile(path);
+  const existing = readSettingsFileStrict(path);
   const raw = settingsToRaw(args.settings);
 
   // Start with existing, apply new values on top
@@ -256,6 +273,45 @@ export function saveClaudeSettings(args: {
 
   writeSettingsFile(path, merged);
   return buildSettingsObject(readSettingsFile(path), args.scope);
+}
+
+// ─── Permissions in settings.json (user, or a project's .claude/settings.json) ─
+
+const permissionsSettingsPath = (projectPath?: unknown) =>
+  projectPath ? join(String(projectPath), ".claude", "settings.json") : USER_SETTINGS_PATH;
+
+function updatePermissionsSettings(projectPath: unknown, change: (settings: Record<string, unknown>) => void): void {
+  const path = permissionsSettingsPath(projectPath);
+  const settings = readSettingsFileStrict(path);
+  change(settings);
+  writeSettingsFile(path, settings);
+}
+
+const permissionsOf = (settings: Record<string, unknown>) =>
+  (settings.permissions ??= {}) as Record<string, unknown>;
+
+export function addPermissionRule(args: { projectPath?: unknown; category?: unknown; rule?: unknown }): void {
+  updatePermissionsSettings(args.projectPath, (settings) => {
+    const perms = permissionsOf(settings);
+    const cat = String(args.category ?? "allow");
+    const arr = Array.isArray(perms[cat]) ? (perms[cat] as string[]) : [];
+    const rule = String(args.rule ?? "");
+    if (!arr.includes(rule)) arr.push(rule);
+    perms[cat] = arr;
+  });
+}
+
+export function setAdditionalDirectories(args: { projectPath?: unknown; directories?: unknown }): void {
+  updatePermissionsSettings(args.projectPath, (settings) => {
+    permissionsOf(settings).additionalDirectories = args.directories ?? [];
+  });
+}
+
+export function setDefaultMode(args: { projectPath?: unknown; mode?: unknown }): void {
+  updatePermissionsSettings(args.projectPath, (settings) => {
+    if (args.mode) settings.defaultMode = String(args.mode);
+    else delete settings.defaultMode;
+  });
 }
 
 // ─── MCP management via ~/.claude.json ────────────────────────────────────────
