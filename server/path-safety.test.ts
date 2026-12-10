@@ -1,16 +1,12 @@
-import { describe, test, expect, beforeAll, afterAll, mock } from "bun:test";
-import { mkdtempSync, mkdirSync, rmSync, existsSync, readdirSync, writeFileSync } from "node:fs";
+import { describe, test, expect, beforeAll, afterAll } from "bun:test";
+import { mkdirSync, rmSync, existsSync, readdirSync, writeFileSync } from "node:fs";
 import * as os from "node:os";
 import { join, sep } from "node:path";
 
-// SOUNDS_DIR and SKILLS_DIR come from os.homedir() at import time, and Bun's
-// homedir ignores a runtime HOME, so mock node:os before importing handlers.
+// SOUNDS_DIR and SKILLS_DIR come from os.homedir() at import time. server/test-preload.ts mocks
+// node:os so homedir() is one temp dir for the whole run (and removes it, and closes nothing).
 // The real ~/.claude/sounds and ~/.claude/skills are never written.
-const home = mkdtempSync(join(os.tmpdir(), "cctm-pathsafety-"));
-process.env.HOME = home;
-process.env.CCTM_DB_PATH = join(home, "cctm-app.db");
-const fakeOs = { ...os, homedir: () => home };
-mock.module("node:os", () => ({ ...fakeOs, default: fakeOs }));
+const home = os.homedir();
 
 const soundsDir = join(home, ".claude", "sounds");
 const skillsDir = join(home, ".claude", "skills");
@@ -34,6 +30,7 @@ const listing = (dir: string) => (existsSync(dir) ? readdirSync(dir).sort() : []
 const skillRows = () => (db.query("SELECT COUNT(*) AS c FROM skills").get() as { c: number }).c;
 
 beforeAll(async () => {
+  if (!home.startsWith(os.tmpdir())) throw new Error(`refusing: home ${home} is not a temp dir`);
   const dbModule = await import("./db");
   if (!dbModule.DB_PATH.startsWith(home)) throw new Error(`refusing to test against ${dbModule.DB_PATH}`);
   db = dbModule.default;
@@ -44,15 +41,15 @@ beforeAll(async () => {
   mkdirSync(join(skillsDir, "probe"), { recursive: true });
   writeFileSync(join(skillsDir, "probe", "SKILL.md"), "probe");
   skill.scanSkillsFromFilesystem();
-  const paths = (db.query("SELECT source_path FROM skills").all() as { source_path: string }[]).map((r) => r.source_path);
+  const paths = (db.query("SELECT source_path FROM skills WHERE name = 'probe'").all() as { source_path: string }[]).map((r) => r.source_path);
   if (paths.length === 0 || !paths.every((p) => p.startsWith(skillsDir + sep))) {
     throw new Error(`refusing: skills dir is not under ${home}: ${paths.join(", ")}`);
   }
 });
 
+// The preload owns home and the DB: remove only what this file made.
 afterAll(() => {
-  db.close();
-  rmSync(home, { recursive: true, force: true });
+  for (const d of [soundsDir, skillsDir, join(home, ".claude", "outside"), join(home, "keep.wav")]) rmSync(d, { recursive: true, force: true });
 });
 
 describe("uploadCustomSound", () => {
