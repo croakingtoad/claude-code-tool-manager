@@ -31,6 +31,7 @@ import * as sound from "./handlers/sound.ts";
 import * as keybinding from "./handlers/keybinding.ts";
 import * as misc from "./handlers/misc.ts";
 import * as cloudSync from "./handlers/cloud_sync.ts";
+import * as globalSync from "./handlers/global_sync.ts";
 
 const PORT = parseInt(process.env.API_PORT ?? "3020", 10);
 
@@ -66,7 +67,12 @@ const ROUTES: Record<string, Handler> = {
   get_global_mcps: () => mcp.getGlobalMcps(),
   add_global_mcp: (b) => { mcp.addGlobalMcp({ mcpId: num(b.mcpId ?? b.mcp_id) }); return null; },
   remove_global_mcp: (b) => { mcp.removeGlobalMcp({ mcpId: num(b.mcpId ?? b.mcp_id) }); return null; },
-  toggle_global_mcp_assignment: (b) => { mcp.toggleGlobalMcpAssignment({ mcpId: num(b.mcpId ?? b.mcp_id) }); return null; },
+  toggle_global_mcp_assignment: (b) => {
+    // The UI sends { id: <global_mcps id>, enabled }; older callers send { mcpId }.
+    if (b.id !== undefined && typeof b.enabled === "boolean") mcp.setGlobalMcpEnabled({ id: num(b.id), enabled: b.enabled });
+    else mcp.toggleGlobalMcpAssignment({ mcpId: num(b.mcpId ?? b.mcp_id) });
+    return null;
+  },
   assign_mcp_to_project: (b) => { mcp.assignMcpToProject({ projectId: num(b.projectId ?? b.project_id), mcpId: num(b.mcpId ?? b.mcp_id) }); return null; },
   remove_mcp_from_project: (b) => { mcp.removeMcpFromProject({ projectId: num(b.projectId ?? b.project_id), mcpId: num(b.mcpId ?? b.mcp_id) }); return null; },
   toggle_project_mcp_assignment: (b) => { mcp.toggleProjectMcpAssignment({ projectId: num(b.projectId ?? b.project_id), mcpId: num(b.mcpId ?? b.mcp_id) }); return null; },
@@ -394,7 +400,7 @@ const ROUTES: Record<string, Handler> = {
   push_sync:             () => cloudSync.pushSync(),
   pull_sync:             () => cloudSync.pullSync(),
   sync_project_config:   (b) => null,
-  sync_global_config:    () => null,
+  sync_global_config:    () => { globalSync.syncGlobalConfig(); return null; },
   sync_spinner_verbs:    () => null,
 
   // ── Debug extras ──────────────────────────────────────────────────────────
