@@ -241,13 +241,13 @@ export function createSpinnerVerb(args: { verb: string; isEnabled?: boolean }) {
   return db.query("SELECT * FROM spinner_verbs WHERE id=?").get(result.lastInsertRowid as number);
 }
 
-export function updateSpinnerVerb(args: { id: number; verb?: string | null; isEnabled?: boolean }) {
+export function updateSpinnerVerb(args: { id: number; verb?: string | null; isEnabled?: boolean | null }) {
   const verb = args.verb == null ? undefined : requireVerb(args.verb);
   const existing = db.query("SELECT * FROM spinner_verbs WHERE id=?").get(args.id) as Record<string, unknown>;
   if (!existing) throw new Error(`SpinnerVerb id=${args.id} not found`);
   db.prepare("UPDATE spinner_verbs SET verb=?, is_enabled=?, updated_at=? WHERE id=?").run(
     verb ?? existing.verb,
-    "isEnabled" in args ? (args.isEnabled ? 1 : 0) : existing.is_enabled,
+    args.isEnabled == null ? existing.is_enabled : (args.isEnabled ? 1 : 0),
     now(),
     args.id,
   );
