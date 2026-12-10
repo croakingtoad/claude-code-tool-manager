@@ -137,7 +137,9 @@ function mergeServers(
 /**
  * Merge a project's MCPs into ~/.claude.json under projects[<path>]. `managed` holds the
  * names an earlier sync wrote there: only those may be removed. Returns the names now written.
- * `saved`: see mergeServers.
+ * `saved`: see mergeServers. `savedDisabled` holds the names the user had disabled when CCTM
+ * took them over: a newly taken-over disabled name is added to it, and a name CCTM lets go of
+ * is put back in disabledMcpServers when it is in it.
  */
 export function writeProjectToClaudeJson(
   claudeJsonPath: string,
@@ -145,6 +147,7 @@ export function writeProjectToClaudeJson(
   mcps: ProjectMcpRow[],
   managed: Set<string> = new Set(),
   saved: Map<string, unknown> = new Map(),
+  savedDisabled: Set<string> = new Set(),
 ): string[] {
   const wanted = new Map<string, Json>();
   const disabled = new Set<string>();
@@ -189,10 +192,15 @@ export function writeProjectToClaudeJson(
   if (project.mcpServers !== undefined || Object.keys(servers).length > 0) project.mcpServers = servers;
 
   // Names disabled outside CCTM stay; CCTM's own names follow their current state.
+  // A name the user disabled is remembered when CCTM takes it over and disabled again when CCTM lets go of it.
   const prior = Array.isArray(project.disabledMcpServers) ? (project.disabledMcpServers as unknown[]) : [];
+  for (const n of wanted.keys()) if (!managed.has(n) && prior.includes(n)) savedDisabled.add(n);
   const ours = (n: unknown) => typeof n === "string" && (managed.has(n) || wanted.has(n));
   const nextDisabled = prior.filter((n) => !ours(n) || disabled.has(n as string));
   for (const n of disabled) if (!nextDisabled.includes(n)) nextDisabled.push(n);
+  for (const n of managed) {
+    if (!wanted.has(n) && savedDisabled.has(n) && !nextDisabled.includes(n)) nextDisabled.push(n);
+  }
   if (project.disabledMcpServers !== undefined || nextDisabled.length > 0) project.disabledMcpServers = nextDisabled;
 
   if (JSON.stringify(project) !== before) backupAndWrite(claudeJsonPath, claudeJson);
@@ -259,6 +267,21 @@ function syncFile(projectId: number, file: SyncedFile, write: (managed: Set<stri
   recordWritten(projectId, file, write(writtenNames(projectId, file), saved), saved);
 }
 
+/** Names the user had disabled in ~/.claude.json when CCTM took them over. */
+function savedDisabledNames(projectId: number): Set<string> {
+  const rows = db.query("SELECT name FROM project_mcp_saved_disabled WHERE project_id=?").all(projectId) as {
+    name: string;
+  }[];
+  return new Set(rows.map((r) => r.name));
+}
+
+/** Keep a saved disabled name only while CCTM still writes that name to ~/.claude.json. */
+const recordSavedDisabled = db.transaction((projectId: number, names: string[], savedDisabled: Set<string>) => {
+  db.prepare("DELETE FROM project_mcp_saved_disabled WHERE project_id=?").run(projectId);
+  const keep = db.prepare("INSERT OR IGNORE INTO project_mcp_saved_disabled (project_id, name) VALUES (?, ?)");
+  for (const n of names) if (savedDisabled.has(n)) keep.run(projectId, n);
+});
+
 export function syncProjectConfig(args: { projectId: number }): null {
   const { projectId } = args;
   if (!Number.isInteger(projectId) || projectId <= 0) throw new Error("projectId is required");
@@ -292,8 +315,12 @@ export function syncProjectConfig(args: { projectId: number }): null {
   readJsonObject(join(projectPath, ".mcp.json"), ".mcp.json");
   // HOME per call: Bun's os.homedir() ignores later changes to process.env.HOME.
   const claudeJsonPath = join(process.env.HOME || homedir(), ".claude.json");
-  syncFile(projectId, "claude_json", (managed, saved) =>
-    writeProjectToClaudeJson(claudeJsonPath, projectPath, mcps, managed, saved));
+  const savedDisabled = savedDisabledNames(projectId);
+  syncFile(projectId, "claude_json", (managed, saved) => {
+    const names = writeProjectToClaudeJson(claudeJsonPath, projectPath, mcps, managed, saved, savedDisabled);
+    recordSavedDisabled(projectId, names, savedDisabled);
+    return names;
+  });
   syncFile(projectId, "mcp_json", (managed, saved) => writeProjectMcpJson(projectPath, mcps, managed, saved));
   return null;
 }
