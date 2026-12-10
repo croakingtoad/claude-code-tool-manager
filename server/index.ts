@@ -204,8 +204,8 @@ const ROUTES: Record<string, Handler> = {
 
   // ── Spinner Verbs ─────────────────────────────────────────────────────────
   get_all_spinner_verbs: () => statusline.getAllSpinnerVerbs().verbs,
-  create_spinner_verb: (b) => statusline.createSpinnerVerb({ verb: str(b.verb) ?? "", isEnabled: b.isEnabled as boolean }),
-  update_spinner_verb: (b) => statusline.updateSpinnerVerb({ id: num(b.id), verb: str(b.verb), isEnabled: b.isEnabled as boolean }),
+  create_spinner_verb: (b) => statusline.createSpinnerVerb({ verb: str(b.verb) ?? "", isEnabled: b.isEnabled as boolean | null }),
+  update_spinner_verb: (b) => statusline.updateSpinnerVerb({ id: num(b.id), verb: str(b.verb), isEnabled: b.isEnabled as boolean | null }),
   delete_spinner_verb: (b) => { statusline.deleteSpinnerVerb({ id: num(b.id) }); return null; },
   reorder_spinner_verbs: (b) => { statusline.reorderSpinnerVerbs({ ids: b.ids as number[] }); return null; },
   set_spinner_verb_mode: (b) => { statusline.setSpinnerVerbMode({ mode: str(b.mode) ?? "append" }); return null; },
