@@ -3,8 +3,8 @@
  * (MAINT-190, MAINT-191). Run with: bun test server
  * Uses a temp HOME and a temp SQLite DB, so no real config is touched.
  */
-import { beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync, chmodSync } from "node:fs";
+import { afterAll, beforeEach, describe, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync, chmodSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 
@@ -16,6 +16,8 @@ process.env.CCTM_DB_PATH ??= join(tmp, "test.db"); // set by server/test-preload
 
 const { default: db } = await import("../db.ts");
 const statusline = await import("../handlers/statusline.ts");
+
+afterAll(() => rmSync(tmp, { recursive: true, force: true }));
 
 const SETTINGS = join(HOME, ".claude", "settings.json");
 const readJson = (p: string) => JSON.parse(readFileSync(p, "utf8"));
