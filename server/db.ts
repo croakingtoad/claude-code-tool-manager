@@ -71,6 +71,16 @@ db.exec(`
     UNIQUE (project_id, mcp_id)
   );
 
+  -- MCP names project sync wrote into a project's config file ('claude_json' or 'mcp_json').
+  -- Only these names may be removed by a later sync; every other entry belongs to the user.
+  CREATE TABLE IF NOT EXISTS project_mcp_written (
+    project_id INTEGER NOT NULL,
+    file TEXT NOT NULL,
+    name TEXT NOT NULL,
+    PRIMARY KEY (project_id, file, name),
+    FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+  );
+
   -- Global MCP Assignments
   CREATE TABLE IF NOT EXISTS global_mcps (
     id INTEGER PRIMARY KEY AUTOINCREMENT,

@@ -35,34 +35,44 @@ function rowToMcp(row: Record<string, unknown>) {
 
 // ─── Handlers ────────────────────────────────────────────────────────────────
 
-function seedMcpsFromClaudeJson() {
-  const claudeJsonPath = join(homedir(), ".claude.json");
-  if (!existsSync(claudeJsonPath)) return;
-  try {
-    const data = JSON.parse(readFileSync(claudeJsonPath, "utf8"));
-    const mcps = data.mcpServers ?? {};
-    for (const [name, cfg] of Object.entries(mcps as Record<string, Record<string, unknown>>)) {
-      const existing = db.query("SELECT id FROM mcps WHERE name=?").get(name);
-      if (existing) continue;
-      const type = cfg.type === "sse" || cfg.type === "http" ? cfg.type : "stdio";
-      db.prepare(`
-        INSERT INTO mcps (name, type, command, args, url, env, source, is_enabled_global)
-        VALUES (?, ?, ?, ?, ?, ?, 'claude_json', 1)
-      `).run(
-        name,
-        type,
-        (cfg.command as string) ?? null,
-        cfg.args ? JSON.stringify(cfg.args) : null,
-        (cfg.url as string) ?? null,
-        cfg.env ? JSON.stringify(cfg.env) : null,
-      );
-    }
-  } catch { /* malformed claude.json */ }
-}
+/**
+ * Import ~/.claude.json mcpServers not yet in the library as global MCPs, and give every
+ * mcps row flagged global a global_mcps row. Idempotent and read-only: it never writes
+ * ~/.claude.json and does not sync. A name already in mcps is skipped, so a removal stays removed.
+ */
+export const importClaudeJsonMcps = db.transaction(() => {
+  const claudeJsonPath = join(process.env.HOME || homedir(), ".claude.json");
+  if (existsSync(claudeJsonPath)) {
+    try {
+      const data = JSON.parse(readFileSync(claudeJsonPath, "utf8"));
+      const mcps = data.mcpServers ?? {};
+      for (const [name, cfg] of Object.entries(mcps as Record<string, Record<string, unknown>>)) {
+        const existing = db.query("SELECT id FROM mcps WHERE name=?").get(name);
+        if (existing) continue;
+        const type = cfg.type === "sse" || cfg.type === "http" ? cfg.type : "stdio";
+        db.prepare(`
+          INSERT INTO mcps (name, type, command, args, url, env, source, is_enabled_global)
+          VALUES (?, ?, ?, ?, ?, ?, 'claude_json', 1)
+        `).run(
+          name,
+          type,
+          (cfg.command as string) ?? null,
+          cfg.args ? JSON.stringify(cfg.args) : null,
+          (cfg.url as string) ?? null,
+          cfg.env ? JSON.stringify(cfg.env) : null,
+        );
+      }
+    } catch { /* malformed claude.json */ }
+  }
+  // Give every row flagged global (new imports, and older rows that missed it) a global_mcps row.
+  db.prepare(`
+    INSERT OR IGNORE INTO global_mcps (mcp_id)
+    SELECT id FROM mcps WHERE is_enabled_global=1 AND id NOT IN (SELECT mcp_id FROM global_mcps)
+  `).run();
+});
 
 export function getAllMcps() {
-  const count = (db.query("SELECT COUNT(*) as c FROM mcps").get() as { c: number }).c;
-  if (count === 0) seedMcpsFromClaudeJson();
+  importClaudeJsonMcps();
   const rows = db.query("SELECT * FROM mcps ORDER BY name ASC").all();
   return rows.map(rowToMcp);
 }
@@ -151,6 +161,7 @@ export function toggleMcpFavorite(args: { id: number }) {
 // ─── Global MCP management ────────────────────────────────────────────────────
 
 export function getGlobalMcps() {
+  importClaudeJsonMcps();
   const rows = db.query(`
     SELECT gm.id, gm.mcp_id, gm.is_enabled, gm.env_overrides, gm.display_order,
            m.id as m_id, m.name, m.description, m.type, m.command, m.args,

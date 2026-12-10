@@ -1,0 +1,161 @@
+/**
+ * Tests for the project MCP sync (sync_project_config). Run with: bun test server
+ * Uses a temp HOME, a temp project dir and a temp SQLite DB, so no real config is touched.
+ */
+import { afterAll, beforeEach, describe, expect, test } from "bun:test";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+
+const tmp = mkdtempSync(join(tmpdir(), "cctm-project-sync-"));
+const HOME = join(tmp, "home");
+const PROJ = join(tmp, "proj");
+mkdirSync(HOME, { recursive: true });
+process.env.HOME = HOME;
+delete process.env.XDG_CONFIG_HOME;
+process.env.CCTM_DB_PATH = join(tmp, "test.db");
+
+const { default: db } = await import("../db.ts");
+const mcp = await import("../handlers/mcp.ts");
+const project = await import("../handlers/project.ts");
+const { syncProjectConfig } = await import("../handlers/project_sync.ts");
+
+const claudeJson = join(HOME, ".claude.json");
+const mcpJson = join(PROJ, ".mcp.json");
+const readJson = (p: string) => JSON.parse(readFileSync(p, "utf8"));
+const projectEntry = () => readJson(claudeJson).projects[PROJ];
+
+let projectId = 0;
+const sync = () => syncProjectConfig({ projectId });
+
+function addMcp(name: string): number {
+  const created = mcp.createMcp({ name, type: "stdio", command: "npx", args: ["-y", name] } as never);
+  return created.id as number;
+}
+
+beforeEach(() => {
+  db.prepare("DELETE FROM projects").run();
+  db.prepare("DELETE FROM mcps").run();
+  for (const d of [HOME, PROJ]) {
+    rmSync(d, { recursive: true, force: true });
+    mkdirSync(d, { recursive: true });
+  }
+  writeFileSync(claudeJson, JSON.stringify({
+    numStartups: 7,
+    projects: {
+      [PROJ]: {
+        allowedTools: ["Bash"],
+        mcpServers: { external: { command: "ext" } },
+        disabledMcpServers: ["user-off"],
+      },
+      "/other": { mcpServers: { o: { command: "o" } } },
+    },
+  }, null, 2));
+  writeFileSync(mcpJson, JSON.stringify({
+    mcpServers: { "external-mcpjson": { command: "extj" } },
+    extraKey: true,
+  }, null, 2));
+  projectId = (project.addProject({ name: "proj", path: PROJ }) as { id: number }).id;
+});
+
+afterAll(() => rmSync(tmp, { recursive: true, force: true }));
+
+describe("sync_project_config", () => {
+  test("keeps MCPs configured outside CCTM in both files and other keys", () => {
+    const a = addMcp("alpha");
+    const b = addMcp("beta");
+    project.assignMcpToProject({ projectId, mcpId: a });
+    project.assignMcpToProject({ projectId, mcpId: b, isEnabled: false });
+    sync();
+
+    const p = projectEntry();
+    expect(Object.keys(p.mcpServers)).toEqual(["external", "alpha", "beta"]);
+    expect(p.mcpServers.external).toEqual({ command: "ext" });
+    expect(p.disabledMcpServers).toEqual(["user-off", "beta"]);
+    expect(p.allowedTools).toEqual(["Bash"]);
+    const all = readJson(claudeJson);
+    expect(all.numStartups).toBe(7);
+    expect(all.projects["/other"]).toEqual({ mcpServers: { o: { command: "o" } } });
+
+    const m = readJson(mcpJson);
+    expect(Object.keys(m.mcpServers)).toEqual(["external-mcpjson", "alpha"]);
+    expect(m.extraKey).toBe(true);
+  });
+
+  test("unassigning removes only CCTM's MCP, including the last one", () => {
+    const a = addMcp("alpha");
+    const b = addMcp("beta");
+    project.assignMcpToProject({ projectId, mcpId: a });
+    project.assignMcpToProject({ projectId, mcpId: b });
+    sync();
+
+    project.removeMcpFromProject({ projectId, mcpId: b });
+    sync();
+    expect(Object.keys(projectEntry().mcpServers)).toEqual(["external", "alpha"]);
+    expect(Object.keys(readJson(mcpJson).mcpServers)).toEqual(["external-mcpjson", "alpha"]);
+
+    project.removeMcpFromProject({ projectId, mcpId: a });
+    sync();
+    expect(projectEntry().mcpServers).toEqual({ external: { command: "ext" } });
+    expect(projectEntry().disabledMcpServers).toEqual(["user-off"]);
+    expect(readJson(mcpJson).mcpServers).toEqual({ "external-mcpjson": { command: "extj" } });
+  });
+
+  test("never removes a name CCTM did not write for this project", () => {
+    // "external" is in CCTM's library but was never assigned to (so never written for) this project.
+    addMcp("external");
+    addMcp("external-mcpjson");
+    sync();
+    expect(projectEntry().mcpServers).toEqual({ external: { command: "ext" } });
+    expect(readJson(mcpJson).mcpServers).toEqual({ "external-mcpjson": { command: "extj" } });
+  });
+
+  test("disabling removes from .mcp.json and lists it disabled; re-enabling restores it", () => {
+    const a = addMcp("alpha");
+    project.assignMcpToProject({ projectId, mcpId: a });
+    sync();
+
+    project.toggleProjectMcpEnabled({ projectId, mcpId: a });
+    sync();
+    expect(Object.keys(projectEntry().mcpServers)).toEqual(["external", "alpha"]);
+    expect(projectEntry().disabledMcpServers).toEqual(["user-off", "alpha"]);
+    expect(Object.keys(readJson(mcpJson).mcpServers)).toEqual(["external-mcpjson"]);
+
+    project.toggleProjectMcpEnabled({ projectId, mcpId: a });
+    sync();
+    expect(projectEntry().disabledMcpServers).toEqual(["user-off"]);
+    expect(Object.keys(readJson(mcpJson).mcpServers)).toEqual(["external-mcpjson", "alpha"]);
+  });
+
+  test("a sync with nothing to change rewrites neither file", () => {
+    const a = addMcp("alpha");
+    project.assignMcpToProject({ projectId, mcpId: a });
+    sync();
+    rmSync(`${claudeJson}.bak`);
+    rmSync(`${mcpJson}.bak`);
+    const before = [statSync(claudeJson).mtimeMs, statSync(mcpJson).mtimeMs];
+    const text = [readFileSync(claudeJson, "utf8"), readFileSync(mcpJson, "utf8")];
+
+    sync();
+    expect(existsSync(`${claudeJson}.bak`)).toBe(false);
+    expect(existsSync(`${mcpJson}.bak`)).toBe(false);
+    expect([statSync(claudeJson).mtimeMs, statSync(mcpJson).mtimeMs]).toEqual(before);
+    expect([readFileSync(claudeJson, "utf8"), readFileSync(mcpJson, "utf8")]).toEqual(text);
+  });
+
+  test("with nothing assigned and no .mcp.json, no file is created or rewritten", () => {
+    rmSync(mcpJson);
+    sync();
+    expect(existsSync(mcpJson)).toBe(false);
+    expect(existsSync(`${claudeJson}.bak`)).toBe(false);
+  });
+
+  test("a corrupt .mcp.json fails the whole sync without touching ~/.claude.json", () => {
+    project.assignMcpToProject({ projectId, mcpId: addMcp("alpha") });
+    writeFileSync(mcpJson, "{ not json");
+    const before = readFileSync(claudeJson, "utf8");
+    expect(() => sync()).toThrow(/Refusing to overwrite/);
+    expect(readFileSync(claudeJson, "utf8")).toBe(before);
+    expect(readFileSync(mcpJson, "utf8")).toBe("{ not json");
+  });
+});
