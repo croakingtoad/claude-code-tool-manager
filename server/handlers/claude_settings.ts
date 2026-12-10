@@ -143,10 +143,6 @@ function buildSettingsObject(raw: Record<string, unknown>, scope: string) {
     autoModeEnvironment: raw.autoModeEnvironment ?? null,
     // Model overrides
     modelOverrides: raw.modelOverrides ?? null,
-    // AWS/OTEL
-    awsAuthRefresh: raw.awsAuthRefresh ?? null,
-    awsCredentialExport: raw.awsCredentialExport ?? null,
-    otelHeadersHelper: raw.otelHeadersHelper ?? null,
   };
 }
 

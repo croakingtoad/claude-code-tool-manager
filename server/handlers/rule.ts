@@ -1,7 +1,7 @@
 /**
  * Rules — stored in SQLite.
  */
-import db from "../db.ts";
+import db, { type Row } from "../db.ts";
 import { parseJsonArray, now } from "../utils.ts";
 
 function rowToRule(row: Record<string, unknown>) {
@@ -54,7 +54,7 @@ export function updateRule(args: {
   paths?: string[] | null;
   tags?: string[] | null;
 }) {
-  const existing = db.query("SELECT * FROM rules WHERE id=?").get(args.id) as Record<string, unknown>;
+  const existing = db.query("SELECT * FROM rules WHERE id=?").get(args.id) as Row;
   if (!existing) throw new Error(`Rule id=${args.id} not found`);
 
   db.prepare(`

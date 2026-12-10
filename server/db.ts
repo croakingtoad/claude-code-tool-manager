@@ -14,6 +14,9 @@ export const DB_PATH = process.env.CCTM_DB_PATH ?? join(DATA_DIR, "cctm-app.db")
 
 export const db = new Database(DB_PATH, { create: true });
 
+/** A row as bun:sqlite returns it: every column value is also a valid query binding. */
+export type Row = Record<string, string | number | bigint | Uint8Array | null>;
+
 db.exec("PRAGMA foreign_keys = ON;");
 db.exec("PRAGMA journal_mode = WAL;");
 

@@ -2,7 +2,7 @@
  * MCP library CRUD — reads/writes the app SQLite database.
  * Global MCP changes are written to editor configs by global_sync.ts.
  */
-import db from "../db.ts";
+import db, { type Row } from "../db.ts";
 import { syncGlobalConfig } from "./global_sync.ts";
 import { parseJsonArray, parseJsonMap, now } from "../utils.ts";
 import { existsSync, readFileSync } from "node:fs";
@@ -11,7 +11,7 @@ import { homedir } from "node:os";
 
 // ─── Row → object helpers ────────────────────────────────────────────────────
 
-function rowToMcp(row: Record<string, unknown>) {
+function rowToMcp(row: Row) {
   return {
     id: row.id,
     name: row.name,
@@ -73,12 +73,12 @@ export const importClaudeJsonMcps = db.transaction(() => {
 
 export function getAllMcps() {
   importClaudeJsonMcps();
-  const rows = db.query("SELECT * FROM mcps ORDER BY name ASC").all();
+  const rows = db.query("SELECT * FROM mcps ORDER BY name ASC").all() as Row[];
   return rows.map(rowToMcp);
 }
 
 export function getMcp(args: { id: number }) {
-  const row = db.query("SELECT * FROM mcps WHERE id = ?").get(args.id) as Record<string, unknown> | null;
+  const row = db.query("SELECT * FROM mcps WHERE id = ?").get(args.id) as Row | null;
   if (!row) throw new Error(`MCP id=${args.id} not found`);
   return rowToMcp(row);
 }
@@ -127,7 +127,7 @@ export function updateMcp(args: {
   icon?: string | null;
   tags?: string[] | null;
 }) {
-  const existing = getMcp({ id: args.id }) as Record<string, unknown>;
+  const existing = getMcp({ id: args.id });
   db.prepare(`
     UPDATE mcps SET
       name=?, description=?, type=?, command=?, args=?, url=?, headers=?, env=?, icon=?, tags=?, updated_at=?

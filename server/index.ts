@@ -13,7 +13,7 @@
  */
 import { serve } from "bun";
 import { jsonResponse, errorResponse, notImplemented, CORS_HEADERS } from "./utils.ts";
-import db from "./db.ts";
+import db, { type Row } from "./db.ts";
 
 // ─── Import handlers ──────────────────────────────────────────────────────────
 import * as mcp from "./handlers/mcp.ts";
@@ -141,7 +141,7 @@ const ROUTES: Record<string, Handler> = {
   get_all_hooks: () => hook.getAllHooks(),
   get_hook_templates: () => hook.getHookTemplates(),
   create_hook: (b) => hook.createHook(b as Parameters<typeof hook.createHook>[0]),
-  create_hook_from_template: (b) => hook.createHookFromTemplate({ templateId: num(b.templateId ?? b.template_id), name: str(b.name) }),
+  create_hook_from_template: (b) => hook.createHookFromTemplate({ templateId: num(b.templateId ?? b.template_id), name: str(b.name) ?? undefined }),
   update_hook: (b) => hook.updateHook(b as Parameters<typeof hook.updateHook>[0]),
   delete_hook: (b) => { hook.deleteHook({ id: num(b.id) }); return null; },
   get_global_hooks: () => hook.getGlobalHooks(),
@@ -158,7 +158,7 @@ const ROUTES: Record<string, Handler> = {
   add_project: (b) => {
     // UI sends { project: { name, path } } — unwrap the nested key
     const p = (b.project ?? b) as Record<string, unknown>;
-    return project.addProject({ name: str(p.name) ?? "", path: str(p.path) ?? "", editorType: str(p.editorType ?? p.editor_type) });
+    return project.addProject({ name: str(p.name) ?? "", path: str(p.path) ?? "", editorType: str(p.editorType ?? p.editor_type) ?? undefined });
   },
   remove_project: (b) => { project.removeProject({ id: num(b.id) }); return null; },
   update_project: (b) => project.updateProject(b as Parameters<typeof project.updateProject>[0]),
@@ -240,7 +240,7 @@ const ROUTES: Record<string, Handler> = {
   get_session_facets: () => misc.getSessionFacets(),
   get_insights_report: () => misc.getInsightsReport(),
   write_frontend_log: (b) => { misc.writeFrontendLog({ level: str(b.level) ?? "info", message: str(b.message) ?? "", data: b.data }); return null; },
-  write_invoke_log: (b) => { misc.writeInvokeLog({ command: str(b.command) ?? "", args: b.args, durationMs: b.durationMs as number, error: str(b.error) }); return null; },
+  write_invoke_log: (b) => { misc.writeInvokeLog({ command: str(b.command) ?? "", args: b.args, durationMs: b.durationMs as number, error: str(b.error) ?? undefined }); return null; },
   open_logs_folder: () => misc.openLogsFolder(),
   get_debug_log_path: () => misc.getDebugLogPath(),
   get_github_rate_limit: async (b) => misc.getGithubRateLimit({ token: str(b.token) }),
@@ -286,7 +286,7 @@ const ROUTES: Record<string, Handler> = {
   remove_global_mcp_from_claude_json: (b) => { claudeSettings.removeMcpFromClaudeJson({ projectPath: "", mcpName: str(b.mcpName ?? b.mcp_name) ?? "" }); return null; },
 
   // ── Hook extras ───────────────────────────────────────────────────────────
-  duplicate_hook: (b) => { const h = (db.query("SELECT * FROM hooks WHERE id=?").get(num(b.id)) as Record<string,unknown>|null); if(!h) throw new Error("Hook not found"); const r=db.prepare("INSERT INTO hooks (name,description,event_type,hook_type,command,matcher,source) VALUES (?,?,?,?,?,?,'manual')").run(`${h.name} (copy)`,h.description,h.event_type,h.hook_type,h.command,h.matcher); return db.query("SELECT * FROM hooks WHERE id=?").get(r.lastInsertRowid); },
+  duplicate_hook: (b) => { const h = (db.query("SELECT * FROM hooks WHERE id=?").get(num(b.id)) as Row|null); if(!h) throw new Error("Hook not found"); const r=db.prepare("INSERT INTO hooks (name,description,event_type,hook_type,command,matcher,source) VALUES (?,?,?,?,?,?,'manual')").run(`${h.name} (copy)`,h.description,h.event_type,h.hook_type,h.command,h.matcher); return db.query("SELECT * FROM hooks WHERE id=?").get(r.lastInsertRowid); },
   export_hooks_to_json: () => (db.query("SELECT * FROM hooks WHERE is_template=0").all()),
   create_sound_notification_hooks: () => null,
   seed_hook_templates: () => null,
@@ -392,11 +392,11 @@ const ROUTES: Record<string, Handler> = {
   update_skill_file: (b) => {
     const { writeFileSync, existsSync } = require("node:fs");
     const id = num(b.id);
-    const row = db.query("SELECT * FROM skill_files WHERE id=?").get(id) as Record<string,unknown>|null;
+    const row = db.query("SELECT * FROM skill_files WHERE id=?").get(id) as Row|null;
     if (!row) throw new Error(`SkillFile id=${id} not found`);
     if (b.content != null && row.file_path) writeFileSync(String(row.file_path), String(b.content));
     db.prepare("UPDATE skill_files SET name=?, content=?, updated_at=datetime('now') WHERE id=?")
-      .run(b.name ?? row.name, b.content ?? row.content, id);
+      .run(str(b.name) ?? row.name, str(b.content) ?? row.content, id);
     return db.query("SELECT * FROM skill_files WHERE id=?").get(id);
   },
 

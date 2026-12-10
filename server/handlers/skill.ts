@@ -1,7 +1,7 @@
 /**
  * Skills — stored in SQLite + synced to ~/.claude/skills/ as SKILL.md files.
  */
-import db from "../db.ts";
+import db, { type Row } from "../db.ts";
 import { parseJsonArray, now } from "../utils.ts";
 import { join } from "node:path";
 import { homedir } from "node:os";
@@ -143,7 +143,7 @@ export function updateSkill(args: {
   once?: boolean | null;
   effort?: string | null;
 }) {
-  const existing = db.query("SELECT * FROM skills WHERE id=?").get(args.id) as Record<string, unknown>;
+  const existing = db.query("SELECT * FROM skills WHERE id=?").get(args.id) as Row;
   if (!existing) throw new Error(`Skill id=${args.id} not found`);
 
   const newName = args.name ?? existing.name as string;

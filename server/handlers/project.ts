@@ -1,7 +1,7 @@
 /**
  * Projects — stored in SQLite, with filesystem checks for .mcp.json / settings.json.
  */
-import db from "../db.ts";
+import db, { type Row } from "../db.ts";
 import { parseJsonArray, parseJsonMap, now } from "../utils.ts";
 import { releaseProjectConfig } from "./project_sync.ts";
 import { join } from "node:path";
@@ -20,7 +20,7 @@ function rowToProject(row: Record<string, unknown>) {
     isFavorite: Boolean(row.is_favorite),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
-    assignedMcps: [],
+    assignedMcps: [] as ReturnType<typeof hydrateProjectMcps>,
   };
 }
 
@@ -147,7 +147,7 @@ export function removeProject(args: { id: number }) {
 }
 
 export function updateProject(args: { id: number; name?: string; editorType?: string; isFavorite?: boolean }) {
-  const existing = db.query("SELECT * FROM projects WHERE id=?").get(args.id) as Record<string, unknown>;
+  const existing = db.query("SELECT * FROM projects WHERE id=?").get(args.id) as Row;
   if (!existing) throw new Error(`Project id=${args.id} not found`);
 
   db.prepare(`
