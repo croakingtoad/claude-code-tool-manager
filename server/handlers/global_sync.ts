@@ -13,7 +13,7 @@
  */
 import db from "../db.ts";
 import { parseJsonArray, parseJsonMap } from "../utils.ts";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
 
@@ -149,15 +149,31 @@ function backup(path: string): void {
   if (!existsSync(path)) return;
   try {
     copyFileSync(path, `${path}.bak`);
+    // The backup holds the same secrets (MCP env, headers): give it the original's mode.
+    chmodSync(`${path}.bak`, statSync(path).mode & 0o777);
   } catch (e) {
     throw new Error(`Failed to back up ${path} before writing: ${(e as Error).message}`);
   }
 }
 
+/**
+ * Write atomically, keeping an existing file's permissions. A new file is
+ * owner-only: editor configs can hold MCP env secrets.
+ */
 function writeFile(path: string, content: string): void {
   backup(path);
-  mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, content, "utf-8");
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  const mode = existsSync(path) ? statSync(path).mode & 0o777 : 0o600;
+  const tmp = `${path}.cctm-tmp-${process.pid}`;
+  rmSync(tmp, { force: true });
+  const fd = openSync(tmp, "wx", mode);
+  try {
+    writeFileSync(fd, content, "utf-8");
+  } finally {
+    closeSync(fd);
+  }
+  chmodSync(tmp, mode); // openSync's mode is masked by umask
+  renameSync(tmp, path);
 }
 
 /**

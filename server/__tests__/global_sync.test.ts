@@ -3,7 +3,7 @@
  * Uses a temp HOME and a temp SQLite DB, so no real config is touched.
  */
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync, existsSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync, mkdirSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 
@@ -140,6 +140,18 @@ describe("sync_global_config", () => {
     const toml2 = Bun.TOML.parse(readFileSync(join(HOME, ".codex", "config.toml"), "utf8")) as Record<string, any>;
     expect(toml2.mcp_servers.alpha).toBeUndefined();
     expect(toml2.mcp_servers.mine).toEqual({ command: "mine" });
+  });
+
+  test("new editor configs are owner-only; existing files and their backups keep their mode", () => {
+    setEditors(["claude_code", "cursor"]);
+    chmodSync(claudeJson, 0o640);
+    writeFileSync(`${claudeJson}.bak`, "stale");
+    chmodSync(`${claudeJson}.bak`, 0o666);
+    const id = addMcp("alpha", { env: { API_KEY: "secret" } });
+    mcp.addGlobalMcp({ mcpId: id });
+    expect(statSync(join(HOME, ".cursor", "mcp.json")).mode & 0o777).toBe(0o600);
+    expect(statSync(claudeJson).mode & 0o777).toBe(0o640);
+    expect(statSync(`${claudeJson}.bak`).mode & 0o777).toBe(0o640);
   });
 
   test("a managed MCP in a Codex form CCTM cannot edit is an error", () => {
