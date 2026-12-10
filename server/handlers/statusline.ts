@@ -6,9 +6,16 @@ import { parseJsonArray, now } from "../utils.ts";
 import { join } from "node:path";
 import { homedir } from "node:os";
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
+import {
+  generateScriptFromSegmentsWithTheme,
+  parseSegmentsPayload,
+  pythonCommand,
+  writeStatuslineScript,
+} from "../statusline-script.ts";
 
-const CLAUDE_DIR = join(homedir(), ".claude");
-const SETTINGS_PATH = join(CLAUDE_DIR, "settings.json");
+// Resolved per call so the Claude dir follows HOME (tests point it at a temp dir).
+const claudeDir = () => join(homedir(), ".claude");
+const settingsPath = () => join(claudeDir(), "settings.json");
 
 function rowToStatusLine(row: Record<string, unknown>) {
   return {
@@ -34,35 +41,73 @@ function rowToStatusLine(row: Record<string, unknown>) {
   };
 }
 
-function syncActiveStatuslineToSettings(statusline: ReturnType<typeof rowToStatusLine> | null) {
+type StatusLine = ReturnType<typeof rowToStatusLine>;
+
+/**
+ * The command Claude Code should run for a statusline (upstream activate_statusline):
+ * - custom:  generate the Python script from segments_json, write it to
+ *            <claude dir>/statusline.py, store it as generated_script, run it with python;
+ * - premade: run_command; raw: raw_command (an error when missing);
+ * - any other type is an error.
+ * Throws before touching settings or the script when the command cannot be resolved.
+ */
+function resolveStatuslineCommand(sl: StatusLine): string {
+  switch (sl.statuslineType) {
+    case "custom": {
+      const payload = parseSegmentsPayload(sl.segmentsJson as string | null);
+      const script = generateScriptFromSegmentsWithTheme(payload.segments, payload.theme);
+      const scriptPath = writeStatuslineScript(claudeDir(), script);
+      db.prepare("UPDATE statuslines SET generated_script=? WHERE id=?").run(script, sl.id as number);
+      return `${pythonCommand()} ${scriptPath}`;
+    }
+    case "premade":
+      if (sl.runCommand == null) throw new Error("Premade statusline has no run_command");
+      return sl.runCommand as string;
+    case "raw":
+      if (sl.rawCommand == null) throw new Error("Raw statusline has no raw_command");
+      return sl.rawCommand as string;
+    default:
+      throw new Error(`Unknown statusline type: ${sl.statuslineType}`);
+  }
+}
+
+/** Write `statusLine` for the given command (null removes it), keeping every other setting. */
+function writeStatusLineSetting(command: string | null, padding: number) {
+  const path = settingsPath();
   let settings: Record<string, unknown> = {};
-  if (existsSync(SETTINGS_PATH)) {
-    try { settings = JSON.parse(readFileSync(SETTINGS_PATH, "utf-8")); } catch { /* ignore */ }
+  if (existsSync(path)) {
+    try { settings = JSON.parse(readFileSync(path, "utf-8")); } catch { /* ignore */ }
   }
 
   // Claude Code reads `statusLine` (camelCase). Earlier CCTM builds wrote a
   // lowercase `statusline` key that Claude Code ignores; drop it on every sync.
   delete settings.statusline;
 
-  const cmd = statusline ? (statusline.rawCommand ?? statusline.runCommand ?? null) : null;
-  if (statusline && cmd) {
+  if (command !== null) {
     // Same shape as upstream statusline_writer.rs: { type, command, padding? }
-    const config: Record<string, unknown> = { type: "command", command: cmd };
-    const padding = Number(statusline.padding) || 0;
+    const config: Record<string, unknown> = { type: "command", command };
     if (padding > 0) config.padding = padding;
     settings.statusLine = config;
   } else {
     delete settings.statusLine;
   }
 
-  mkdirSync(CLAUDE_DIR, { recursive: true });
-  writeFileSync(SETTINGS_PATH, JSON.stringify(settings, null, 2) + "\n", "utf-8");
+  mkdirSync(claudeDir(), { recursive: true });
+  writeFileSync(path, JSON.stringify(settings, null, 2) + "\n", "utf-8");
 }
 
+/** Point settings.json at the active statusline, or remove statusLine when there is none. */
+function syncActiveStatuslineToSettings(statusline: StatusLine | null) {
+  if (!statusline) return writeStatusLineSetting(null, 0);
+  writeStatusLineSetting(resolveStatuslineCommand(statusline), Number(statusline.padding) || 0);
+}
+
+const getRow = (id: number) => db.query("SELECT * FROM statuslines WHERE id=?").get(id) as Record<string, unknown> | null;
+
 function seedStatuslineFromSettings() {
-  if (!existsSync(SETTINGS_PATH)) return;
+  if (!existsSync(settingsPath())) return;
   try {
-    const settings = JSON.parse(readFileSync(SETTINGS_PATH, "utf8"));
+    const settings = JSON.parse(readFileSync(settingsPath(), "utf8"));
     const sl = settings.statusLine ?? settings.statusline;
     if (!sl) return;
     // statusLine is either a command string or { type, command } object
@@ -71,7 +116,7 @@ function seedStatuslineFromSettings() {
     if (existing) return;
     db.prepare(`
       INSERT INTO statuslines (name, statusline_type, raw_command, is_active, source)
-      VALUES (?, 'command', ?, 1, 'settings_json')
+      VALUES (?, 'raw', ?, 1, 'settings_json')
     `).run("Active Statusline", rawCommand);
   } catch { /* malformed settings.json */ }
 }
@@ -128,36 +173,41 @@ export function createStatusline(args: {
 }
 
 export function updateStatusline(args: { id: number } & Partial<Parameters<typeof createStatusline>[0]>) {
-  const existing = db.query("SELECT * FROM statuslines WHERE id=?").get(args.id) as Record<string, unknown>;
+  const existing = getRow(args.id);
   if (!existing) throw new Error(`Statusline id=${args.id} not found`);
 
-  db.prepare(`
-    UPDATE statuslines SET name=?, description=?, statusline_type=?, package_name=?, install_command=?,
-                           run_command=?, raw_command=?, padding=?, segments_json=?, generated_script=?,
-                           icon=?, author=?, homepage_url=?, tags=?, updated_at=?
-    WHERE id=?
-  `).run(
-    args.name ?? existing.name,
-    "description" in args ? (args.description ?? null) : existing.description,
-    args.statuslineType ?? existing.statusline_type,
-    "packageName" in args ? (args.packageName ?? null) : existing.package_name,
-    "installCommand" in args ? (args.installCommand ?? null) : existing.install_command,
-    "runCommand" in args ? (args.runCommand ?? null) : existing.run_command,
-    "rawCommand" in args ? (args.rawCommand ?? null) : existing.raw_command,
-    args.padding ?? existing.padding,
-    "segmentsJson" in args ? (args.segmentsJson ?? null) : existing.segments_json,
-    "generatedScript" in args ? (args.generatedScript ?? null) : existing.generated_script,
-    "icon" in args ? (args.icon ?? null) : existing.icon,
-    "author" in args ? (args.author ?? null) : existing.author,
-    "homepageUrl" in args ? (args.homepageUrl ?? null) : existing.homepage_url,
-    "tags" in args ? (args.tags ? JSON.stringify(args.tags) : null) : existing.tags,
-    now(),
-    args.id,
-  );
+  // One transaction: if the edited active statusline cannot be resolved, the edit is rolled back
+  // and settings.json is left alone.
+  return db.transaction(() => {
+    db.prepare(`
+      UPDATE statuslines SET name=?, description=?, statusline_type=?, package_name=?, install_command=?,
+                             run_command=?, raw_command=?, padding=?, segments_json=?, generated_script=?,
+                             icon=?, author=?, homepage_url=?, tags=?, updated_at=?
+      WHERE id=?
+    `).run(
+      args.name ?? existing.name,
+      "description" in args ? (args.description ?? null) : existing.description,
+      args.statuslineType ?? existing.statusline_type,
+      "packageName" in args ? (args.packageName ?? null) : existing.package_name,
+      "installCommand" in args ? (args.installCommand ?? null) : existing.install_command,
+      "runCommand" in args ? (args.runCommand ?? null) : existing.run_command,
+      "rawCommand" in args ? (args.rawCommand ?? null) : existing.raw_command,
+      args.padding ?? existing.padding,
+      "segmentsJson" in args ? (args.segmentsJson ?? null) : existing.segments_json,
+      "generatedScript" in args ? (args.generatedScript ?? null) : existing.generated_script,
+      "icon" in args ? (args.icon ?? null) : existing.icon,
+      "author" in args ? (args.author ?? null) : existing.author,
+      "homepageUrl" in args ? (args.homepageUrl ?? null) : existing.homepage_url,
+      "tags" in args ? (args.tags ? JSON.stringify(args.tags) : null) : existing.tags,
+      now(),
+      args.id,
+    );
 
-  const updated = rowToStatusLine(db.query("SELECT * FROM statuslines WHERE id=?").get(args.id) as Record<string, unknown>);
-  if (updated.isActive) syncActiveStatuslineToSettings(updated);
-  return updated;
+    const updated = rowToStatusLine(getRow(args.id)!);
+    if (!updated.isActive) return updated;
+    syncActiveStatuslineToSettings(updated);
+    return rowToStatusLine(getRow(args.id)!);
+  })();
 }
 
 export function deleteStatusline(args: { id: number }) {
@@ -167,12 +217,15 @@ export function deleteStatusline(args: { id: number }) {
 }
 
 export function activateStatusline(args: { id: number }) {
-  db.prepare("UPDATE statuslines SET is_active=0, updated_at=? WHERE is_active=1").run(now());
-  db.prepare("UPDATE statuslines SET is_active=1, updated_at=? WHERE id=?").run(now(), args.id);
-  const row = db.query("SELECT * FROM statuslines WHERE id=?").get(args.id) as Record<string, unknown> | null;
-  const statusline = row ? rowToStatusLine(row) : null;
-  syncActiveStatuslineToSettings(statusline);
-  return statusline;
+  const row = getRow(args.id);
+  if (!row) throw new Error("StatusLine not found");
+  return db.transaction(() => {
+    // Resolve and write settings first: an error leaves the previous active statusline in place.
+    syncActiveStatuslineToSettings(rowToStatusLine(row));
+    db.prepare("UPDATE statuslines SET is_active=0, updated_at=? WHERE is_active=1").run(now());
+    db.prepare("UPDATE statuslines SET is_active=1, updated_at=? WHERE id=?").run(now(), args.id);
+    return rowToStatusLine(getRow(args.id)!);
+  })();
 }
 
 export function deactivateStatusline() {
