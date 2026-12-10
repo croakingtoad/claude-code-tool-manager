@@ -1,9 +1,9 @@
 /**
  * MCP library CRUD — reads/writes the app SQLite database.
- * Also syncs to ~/.claude.json for global MCPs.
+ * Global MCP changes are written to editor configs by global_sync.ts.
  */
 import db from "../db.ts";
-import { readClaudeJson, writeClaudeJson } from "./claude_settings.ts";
+import { syncGlobalConfig } from "./global_sync.ts";
 import { parseJsonArray, parseJsonMap, now } from "../utils.ts";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -190,13 +190,22 @@ export function getGlobalMcps() {
 export function addGlobalMcp(args: { mcpId: number }) {
   db.prepare("INSERT OR IGNORE INTO global_mcps (mcp_id) VALUES (?)").run(args.mcpId);
   db.prepare("UPDATE mcps SET is_enabled_global=1, updated_at=? WHERE id=?").run(now(), args.mcpId);
-  syncGlobalMcpsToClaudeJson();
+  syncGlobalConfig();
 }
 
 export function removeGlobalMcp(args: { mcpId: number }) {
+  const row = db.query("SELECT m.name FROM global_mcps gm JOIN mcps m ON gm.mcp_id = m.id WHERE gm.mcp_id=?")
+    .get(args.mcpId) as { name: string } | null;
   db.prepare("DELETE FROM global_mcps WHERE mcp_id=?").run(args.mcpId);
   db.prepare("UPDATE mcps SET is_enabled_global=0, updated_at=? WHERE id=?").run(now(), args.mcpId);
-  syncGlobalMcpsToClaudeJson();
+  // The row is gone, so name the MCP explicitly or the sync would not touch it.
+  syncGlobalConfig({ removed: row ? [row.name] : [] });
+}
+
+/** Enable or disable a global MCP assignment by its global_mcps id (what the UI sends). */
+export function setGlobalMcpEnabled(args: { id: number; enabled: boolean }) {
+  const res = db.prepare("UPDATE global_mcps SET is_enabled=? WHERE id=?").run(args.enabled ? 1 : 0, args.id);
+  if (res.changes === 0) throw new Error(`Global MCP assignment id=${args.id} not found`);
 }
 
 export function toggleGlobalMcpAssignment(args: { mcpId: number }) {
@@ -206,31 +215,6 @@ export function toggleGlobalMcpAssignment(args: { mcpId: number }) {
   } else {
     addGlobalMcp({ mcpId: args.mcpId });
   }
-}
-
-function syncGlobalMcpsToClaudeJson() {
-  const rows = db.query(`
-    SELECT m.name, m.type, m.command, m.args, m.url, m.headers, m.env
-    FROM global_mcps gm
-    JOIN mcps m ON gm.mcp_id = m.id
-    WHERE gm.is_enabled = 1
-  `).all() as Record<string, unknown>[];
-
-  const claudeJson = readClaudeJson();
-  if (!claudeJson.mcpServers) claudeJson.mcpServers = {};
-
-  // Rebuild the mcpServers block for globally-enabled MCPs
-  for (const row of rows) {
-    const entry: Record<string, unknown> = { type: row.type };
-    if (row.command) entry.command = row.command;
-    if (row.args) entry.args = parseJsonArray(row.args as string | null);
-    if (row.url) entry.url = row.url;
-    if (row.headers) entry.headers = parseJsonMap(row.headers as string | null);
-    if (row.env) entry.env = parseJsonMap(row.env as string | null);
-    claudeJson.mcpServers[row.name as string] = entry;
-  }
-
-  writeClaudeJson(claudeJson);
 }
 
 // ─── Project MCP assignments ──────────────────────────────────────────────────

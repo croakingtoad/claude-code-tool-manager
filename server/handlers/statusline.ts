@@ -5,10 +5,11 @@ import db from "../db.ts";
 import { parseJsonArray, now } from "../utils.ts";
 import { join } from "node:path";
 import { homedir } from "node:os";
-import { existsSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 
-const CLAUDE_DIR = join(homedir(), ".claude");
-const SETTINGS_PATH = join(CLAUDE_DIR, "settings.json");
+// Resolved per call from HOME: Bun's os.homedir() ignores later changes to process.env.HOME.
+const claudeDir = () => join(process.env.HOME || homedir(), ".claude");
+const settingsPath = () => join(claudeDir(), "settings.json");
 
 function rowToStatusLine(row: Record<string, unknown>) {
   return {
@@ -35,27 +36,29 @@ function rowToStatusLine(row: Record<string, unknown>) {
 }
 
 function syncActiveStatuslineToSettings(statusline: ReturnType<typeof rowToStatusLine> | null) {
-  let settings: Record<string, unknown> = {};
-  if (existsSync(SETTINGS_PATH)) {
-    try { settings = JSON.parse(readFileSync(SETTINGS_PATH, "utf-8")); } catch { /* ignore */ }
-  }
+  // Throws on an unparseable file instead of writing `{}` over the user's settings.
+  const settings = readSettingsStrict();
 
-  if (!statusline) {
-    delete settings.statusline;
+  // Claude Code reads `statusLine` (camelCase). Earlier CCTM builds wrote a
+  // lowercase `statusline` key that Claude Code ignores; drop it on every sync.
+  delete settings.statusline;
+
+  const cmd = statusline ? (statusline.rawCommand ?? statusline.runCommand ?? null) : null;
+  if (statusline && cmd) {
+    // Same shape as upstream statusline_writer.rs: { type, command, padding? }
+    const config: Record<string, unknown> = { type: "command", command: cmd };
+    const padding = Number(statusline.padding) || 0;
+    if (padding > 0) config.padding = padding;
+    settings.statusLine = config;
   } else {
-    const cmd = statusline.rawCommand ?? statusline.runCommand ?? null;
-    if (cmd) {
-      settings.statusline = cmd;
-    } else {
-      delete settings.statusline;
-    }
+    delete settings.statusLine;
   }
 
-  mkdirSync(CLAUDE_DIR, { recursive: true });
-  writeFileSync(SETTINGS_PATH, JSON.stringify(settings, null, 2) + "\n", "utf-8");
+  writeSettings(settings);
 }
 
 function seedStatuslineFromSettings() {
+  const SETTINGS_PATH = settingsPath();
   if (!existsSync(SETTINGS_PATH)) return;
   try {
     const settings = JSON.parse(readFileSync(SETTINGS_PATH, "utf8"));
@@ -163,17 +166,18 @@ export function deleteStatusline(args: { id: number }) {
 }
 
 export function activateStatusline(args: { id: number }) {
+  const row = db.query("SELECT * FROM statuslines WHERE id=?").get(args.id) as Record<string, unknown> | null;
+  if (!row) throw new Error(`Statusline id=${args.id} not found`);
+  // Write settings.json first, so a failed write does not leave the DB claiming it is active.
+  syncActiveStatuslineToSettings(rowToStatusLine(row));
   db.prepare("UPDATE statuslines SET is_active=0, updated_at=? WHERE is_active=1").run(now());
   db.prepare("UPDATE statuslines SET is_active=1, updated_at=? WHERE id=?").run(now(), args.id);
-  const row = db.query("SELECT * FROM statuslines WHERE id=?").get(args.id) as Record<string, unknown> | null;
-  const statusline = row ? rowToStatusLine(row) : null;
-  syncActiveStatuslineToSettings(statusline);
-  return statusline;
+  return rowToStatusLine(db.query("SELECT * FROM statuslines WHERE id=?").get(args.id) as Record<string, unknown>);
 }
 
 export function deactivateStatusline() {
-  db.prepare("UPDATE statuslines SET is_active=0, updated_at=?").run(now());
   syncActiveStatuslineToSettings(null);
+  db.prepare("UPDATE statuslines SET is_active=0, updated_at=?").run(now());
 }
 
 export function getStatuslineGallery() {
@@ -255,4 +259,57 @@ export function reorderSpinnerVerbs(args: { ids: number[] }) {
 
 export function setSpinnerVerbMode(args: { mode: string }) {
   db.prepare("UPDATE spinner_verb_config SET mode=?, updated_at=? WHERE id=1").run(args.mode, now());
+}
+
+/** Read ~/.claude/settings.json. Missing file → {}. Unparseable file → throw, so a sync never overwrites it. */
+function readSettingsStrict(): Record<string, unknown> {
+  const SETTINGS_PATH = settingsPath();
+  if (!existsSync(SETTINGS_PATH)) return {};
+  const text = readFileSync(SETTINGS_PATH, "utf-8");
+  if (!text.trim()) return {};
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch (err) {
+    throw new Error(`Failed to parse ${SETTINGS_PATH}: ${err instanceof Error ? err.message : String(err)}. Refusing to overwrite it.`);
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error(`${SETTINGS_PATH} is not a JSON object`);
+  }
+  return parsed as Record<string, unknown>;
+}
+
+/**
+ * Port of upstream sync_spinner_verbs_from_db: write the enabled verbs (display order)
+ * and the mode to settings.spinnerVerbs, or remove the key when none are enabled.
+ * Every other key in settings.json is kept. Errors propagate so the endpoint fails.
+ */
+export function syncSpinnerVerbs() {
+  const { mode, verbs } = getAllSpinnerVerbs();
+  const enabled = verbs
+    .filter((v) => v.isEnabled && typeof v.verb === "string" && v.verb.trim() !== "")
+    .map((v) => v.verb as string);
+
+  const settings = readSettingsStrict();
+  if (enabled.length > 0) {
+    settings.spinnerVerbs = { mode, verbs: enabled };
+  } else {
+    delete settings.spinnerVerbs;
+  }
+
+  writeSettings(settings);
+}
+
+/** Port of upstream read_current_spinner_verbs_config: settings.spinnerVerbs or null. */
+export function readCurrentSpinnerVerbsConfig() {
+  return readSettingsStrict().spinnerVerbs ?? null;
+}
+
+/** Write ~/.claude/settings.json, keeping the file's existing permissions. */
+function writeSettings(settings: Record<string, unknown>) {
+  const path = settingsPath();
+  mkdirSync(claudeDir(), { recursive: true });
+  const mode = existsSync(path) ? statSync(path).mode & 0o777 : 0o600;
+  writeFileSync(path, JSON.stringify(settings, null, 2) + "\n", { encoding: "utf-8", mode });
+  chmodSync(path, mode);
 }
