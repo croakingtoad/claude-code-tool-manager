@@ -203,7 +203,7 @@ const ROUTES: Record<string, Handler> = {
   get_statusline_gallery: () => statusline.getStatuslineGallery(),
 
   // ── Spinner Verbs ─────────────────────────────────────────────────────────
-  get_all_spinner_verbs: () => statusline.getAllSpinnerVerbs(),
+  get_all_spinner_verbs: () => statusline.getAllSpinnerVerbs().verbs,
   create_spinner_verb: (b) => statusline.createSpinnerVerb({ verb: str(b.verb) ?? "", isEnabled: b.isEnabled as boolean }),
   update_spinner_verb: (b) => statusline.updateSpinnerVerb({ id: num(b.id), verb: str(b.verb), isEnabled: b.isEnabled as boolean }),
   delete_spinner_verb: (b) => { statusline.deleteSpinnerVerb({ id: num(b.id) }); return null; },
@@ -401,7 +401,7 @@ const ROUTES: Record<string, Handler> = {
   disable_debug_mode: () => null,
   enable_debug_mode: () => null,
   is_debug_mode_enabled: () => false,
-  get_spinner_verb_mode: () => "append",
+  get_spinner_verb_mode: () => statusline.getAllSpinnerVerbs().mode,
 
   // ── Repo / Registry ───────────────────────────────────────────────────────
   get_all_repos: () => (db.query("SELECT * FROM repos ORDER BY name ASC").all() as unknown[]).map((r: unknown) => {
