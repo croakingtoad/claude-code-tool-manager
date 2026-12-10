@@ -3,6 +3,7 @@
  */
 import db from "../db.ts";
 import { parseJsonArray, parseJsonMap, now } from "../utils.ts";
+import { releaseProjectConfig } from "./project_sync.ts";
 import { join } from "node:path";
 import { existsSync, readdirSync, statSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -140,6 +141,8 @@ export function addProject(args: { name: string; path: string; editorType?: stri
 }
 
 export function removeProject(args: { id: number }) {
+  // Restore the user's own MCP entries first: the delete cascades away the saved copies.
+  releaseProjectConfig(args.id);
   db.prepare("DELETE FROM projects WHERE id=?").run(args.id);
 }
 

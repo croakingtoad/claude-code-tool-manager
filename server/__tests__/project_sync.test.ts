@@ -160,6 +160,70 @@ describe("sync_project_config", () => {
   });
 });
 
+describe("removing a synced project (MAINT-217)", () => {
+  const userGh = { command: "USER-OWN", env: { T: "secret" } };
+  const count = (table: string) =>
+    (db.query(`SELECT COUNT(*) AS n FROM ${table} WHERE ${table === "projects" ? "id" : "project_id"}=?`)
+      .get(projectId) as { n: number }).n;
+
+  beforeEach(() => {
+    const c = readJson(claudeJson);
+    c.projects[PROJ].mcpServers = { external: { command: "ext" }, gh: userGh };
+    writeFileSync(claudeJson, JSON.stringify(c, null, 2));
+    const m = readJson(mcpJson);
+    m.mcpServers = { "external-mcpjson": { command: "extj" }, gh: userGh };
+    writeFileSync(mcpJson, JSON.stringify(m, null, 2));
+  });
+
+  function assignAndSync() {
+    project.assignMcpToProject({ projectId, mcpId: addMcp("gh") });
+    project.assignMcpToProject({ projectId, mcpId: addMcp("alpha") });
+    sync();
+    expect(count("project_mcp_saved")).toBe(2);
+  }
+
+  test("puts the user's own entries back in both files and drops CCTM's, then removes the rows", () => {
+    assignAndSync();
+    project.removeProject({ id: projectId });
+    expect(projectEntry().mcpServers).toEqual({ external: { command: "ext" }, gh: userGh });
+    expect(readJson(mcpJson).mcpServers).toEqual({ "external-mcpjson": { command: "extj" }, gh: userGh });
+    expect(readJson(claudeJson).projects["/other"]).toEqual({ mcpServers: { o: { command: "o" } } });
+    for (const t of ["projects", "project_mcps", "project_mcp_written", "project_mcp_saved"]) expect(count(t)).toBe(0);
+  });
+
+  test("an unparseable .mcp.json refuses removal and changes nothing", () => {
+    assignAndSync();
+    writeFileSync(mcpJson, "{ not json");
+    const claudeText = readFileSync(claudeJson, "utf8");
+    expect(() => project.removeProject({ id: projectId })).toThrow(/Failed to parse existing \.mcp\.json/);
+    expect(readFileSync(claudeJson, "utf8")).toBe(claudeText);
+    expect(readFileSync(mcpJson, "utf8")).toBe("{ not json");
+    expect(count("projects")).toBe(1);
+    expect(count("project_mcp_saved")).toBe(2);
+    expect(count("project_mcp_written")).toBe(4);
+  });
+
+  test("a deleted project directory still restores ~/.claude.json, then removes the project", () => {
+    assignAndSync();
+    rmSync(PROJ, { recursive: true, force: true });
+    project.removeProject({ id: projectId });
+    expect(projectEntry().mcpServers).toEqual({ external: { command: "ext" }, gh: userGh });
+    expect(existsSync(PROJ)).toBe(false);
+    expect(count("projects")).toBe(0);
+  });
+
+  test("a project CCTM never synced is removed without touching any file", () => {
+    project.assignMcpToProject({ projectId, mcpId: addMcp("gh") });
+    writeFileSync(mcpJson, "{ not json"); // would fail any read: proves no file is opened
+    const claudeText = readFileSync(claudeJson, "utf8");
+    project.removeProject({ id: projectId });
+    expect(readFileSync(claudeJson, "utf8")).toBe(claudeText);
+    expect(readFileSync(mcpJson, "utf8")).toBe("{ not json");
+    expect(existsSync(`${claudeJson}.bak`)).toBe(false);
+    expect(count("projects")).toBe(0);
+  });
+});
+
 describe("sync_project_config with a user entry of the same name (MAINT-212)", () => {
   const userGh = { command: "USER-OWN", env: { T: "secret" } };
   const cctmGh = { command: "npx", args: ["-y", "gh"] };
