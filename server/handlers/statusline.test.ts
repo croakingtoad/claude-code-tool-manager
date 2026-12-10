@@ -115,6 +115,24 @@ describe("activateStatusline", () => {
     expect(settingsOf(home).statusLine).toEqual({ type: "command", command: "echo hi" });
   });
 
+  test("legacy type 'command' rows (earlier web builds) become 'raw' on startup and activate (MAINT-202)", () => {
+    const home = tempHome();
+    const DB = JSON.stringify(fileURLToPath(new URL("../db.ts", import.meta.url)));
+    // First process: the row is written after db.ts's startup migration, as an old build left it.
+    const seeded = run(home, `
+      const { db } = await import(${DB});
+      return db.query("INSERT INTO statuslines (name, statusline_type, raw_command, source) VALUES ('Imported', 'command', 'echo legacy', 'settings_json') RETURNING id").get();
+    `);
+    // Next start: migration rewrites the type, so activation follows the raw path.
+    const r = run(home, `
+      const a = sl.activateStatusline({ id: ${seeded.id} });
+      return { a, row: sl.getStatusline({ id: ${seeded.id} }) };
+    `);
+    expect(r.error).toBeUndefined();
+    expect(r.row.statuslineType).toBe("raw");
+    expect(settingsOf(home).statusLine).toEqual({ type: "command", command: "echo legacy" });
+  });
+
   const untouched = { statusLine: { type: "command", command: "previous" }, other: 1 };
 
   test("raw with no raw_command errors and leaves settings and the active statusline alone", () => {

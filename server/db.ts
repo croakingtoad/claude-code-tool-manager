@@ -472,4 +472,9 @@ db.exec(`
   );
 `);
 
+// MAINT-202: earlier web builds imported a settings.json statusLine as type
+// "command", which activation rejects. Those rows hold a raw_command, so they
+// are "raw" statuslines.
+db.exec("UPDATE statuslines SET statusline_type = 'raw' WHERE statusline_type = 'command';");
+
 export default db;
