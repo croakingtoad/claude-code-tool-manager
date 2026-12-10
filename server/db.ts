@@ -81,6 +81,17 @@ db.exec(`
     FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
   );
 
+  -- The user's own entry (JSON text, may hold secrets) that project sync replaced with a
+  -- same-name CCTM MCP; put back when CCTM stops writing that name to that file.
+  CREATE TABLE IF NOT EXISTS project_mcp_saved (
+    project_id INTEGER NOT NULL,
+    file TEXT NOT NULL,
+    name TEXT NOT NULL,
+    value TEXT NOT NULL,
+    PRIMARY KEY (project_id, file, name),
+    FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+  );
+
   -- Global MCP Assignments
   CREATE TABLE IF NOT EXISTS global_mcps (
     id INTEGER PRIMARY KEY AUTOINCREMENT,

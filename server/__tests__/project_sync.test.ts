@@ -159,3 +159,79 @@ describe("sync_project_config", () => {
     expect(readFileSync(mcpJson, "utf8")).toBe("{ not json");
   });
 });
+
+describe("sync_project_config with a user entry of the same name (MAINT-212)", () => {
+  const userGh = { command: "USER-OWN", env: { T: "secret" } };
+  const cctmGh = { command: "npx", args: ["-y", "gh"] };
+  let claudeBefore: Record<string, unknown>;
+  let mcpBefore: Record<string, unknown>;
+  const savedRows = () =>
+    (db.query("SELECT COUNT(*) AS n FROM project_mcp_saved WHERE project_id=?").get(projectId) as { n: number }).n;
+
+  beforeEach(() => {
+    const c = readJson(claudeJson);
+    c.projects[PROJ].mcpServers = { external: { command: "ext" }, gh: userGh, z: { command: "z" } };
+    writeFileSync(claudeJson, JSON.stringify(c, null, 2));
+    const m = readJson(mcpJson);
+    m.mcpServers = { "external-mcpjson": { command: "extj" }, gh: userGh, z: { command: "z" } };
+    writeFileSync(mcpJson, JSON.stringify(m, null, 2));
+    claudeBefore = readJson(claudeJson);
+    mcpBefore = readJson(mcpJson);
+  });
+
+  test("unassigning puts the user's own entry back in both files", () => {
+    const gh = addMcp("gh");
+    project.assignMcpToProject({ projectId, mcpId: gh });
+    project.assignMcpToProject({ projectId, mcpId: addMcp("alpha") });
+    sync();
+    expect(projectEntry().mcpServers.gh).toEqual(cctmGh);
+    expect(readJson(mcpJson).mcpServers.gh).toEqual(cctmGh);
+
+    project.removeMcpFromProject({ projectId, mcpId: gh });
+    sync();
+    const p = projectEntry();
+    expect(Object.keys(p.mcpServers)).toEqual(["external", "gh", "z", "alpha"]);
+    expect(p.mcpServers.gh).toEqual(userGh);
+    const m = readJson(mcpJson);
+    expect(Object.keys(m.mcpServers)).toEqual(["external-mcpjson", "gh", "z", "alpha"]);
+    expect(m.mcpServers.gh).toEqual(userGh);
+    expect(m.extraKey).toBe(true);
+    expect(savedRows()).toBe(0);
+  });
+
+  test("unassigning the last MCP leaves both files exactly as the user had them", () => {
+    const gh = addMcp("gh");
+    project.assignMcpToProject({ projectId, mcpId: gh });
+    sync();
+    sync(); // a second sync must not overwrite the saved entry with CCTM's
+    project.removeMcpFromProject({ projectId, mcpId: gh });
+    sync();
+    expect(readJson(claudeJson)).toEqual(claudeBefore);
+    expect(readJson(mcpJson)).toEqual(mcpBefore);
+    expect(savedRows()).toBe(0);
+  });
+
+  test("disable, re-enable, then unassign keeps and finally restores the user's entry", () => {
+    const gh = addMcp("gh");
+    project.assignMcpToProject({ projectId, mcpId: gh });
+    sync();
+
+    project.toggleProjectMcpEnabled({ projectId, mcpId: gh });
+    sync();
+    expect(projectEntry().mcpServers.gh).toEqual(cctmGh);
+    expect(projectEntry().disabledMcpServers).toEqual(["user-off", "gh"]);
+    expect(readJson(mcpJson)).toEqual(mcpBefore);
+
+    project.toggleProjectMcpEnabled({ projectId, mcpId: gh });
+    sync();
+    expect(projectEntry().mcpServers.gh).toEqual(cctmGh);
+    expect(projectEntry().disabledMcpServers).toEqual(["user-off"]);
+    expect(readJson(mcpJson).mcpServers.gh).toEqual(cctmGh);
+
+    project.removeMcpFromProject({ projectId, mcpId: gh });
+    sync();
+    expect(readJson(claudeJson)).toEqual(claudeBefore);
+    expect(readJson(mcpJson)).toEqual(mcpBefore);
+    expect(savedRows()).toBe(0);
+  });
+});
